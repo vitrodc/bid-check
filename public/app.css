@@ -149,7 +149,7 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .grid4 .wide { grid-column: span 2; }
 .check { display: flex; gap: 12px; align-items: flex-start; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.check ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 19px; }
+.check ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 19px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .decision { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-top: 8px; }
 .filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin: 12px 0; }
 .ghost-file { display: inline-block; font: 600 14px/20px var(--font-sans); color: var(--cobalt); border: 1px solid var(--cobalt-40); border-radius: var(--radius-sm); padding: 8px 14px; cursor: pointer; background: var(--white); }
