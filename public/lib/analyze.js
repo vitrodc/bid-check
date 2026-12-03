@@ -235,6 +235,19 @@ function categorise(text) {
   return CATEGORIES.filter((c) => c.re.test(text)).map((c) => c.id);
 }
 
+/* Whether a clause is a data center item. Words such as "data center", "co-location",
+   "racks" or "bandwidth" also appear in clauses on IT equipment, software, SD-WAN
+   (software-defined wide area network) and payment milestones; when those words are the
+   only data center signal and the clause is about such work, it is not a DC item. */
+const WEAK_DC = /\bdata\s*cent(?:er|re)s?\b|\bco-?location\b|\bcolocation\b|\binternet\b|\bbandwidth\b|\bracks?\b|\bavailab\w*|\bSLA\b/gi;
+const NOT_DC = /SD[\s-]?WAN|operating system|hypervisor|virtuali[sz]|\bsoftware\b|licen[cs]e|replication|compression|batch processing|data feeds?|milestone|payment|proof of (?:delivery|completion)|training sessions?|as[\s-]?built|network (?:device|performance)|packet loss|latency|application priority|server configurations?|hardware components/i;
+export function isDc(text) {
+  const cats = categorise(text);
+  if (!cats.some((id) => CATEGORY_BY_ID[id].dc)) return false;
+  if (!NOT_DC.test(text)) return true;
+  return categorise(String(text).replace(WEAK_DC, " ")).some((id) => CATEGORY_BY_ID[id].dc);
+}
+
 /* Pages of the bidding documents that hold requirements: Section VI and VII. Section
    names also appear in cross-references inside the ITB and GCC, so a section counts as
    starting only where its heading opens a page. */
@@ -274,7 +287,7 @@ export function extractRequirements(docs) {
       key,
       ...c,
       categories: cats,
-      dc: cats.some((id) => CATEGORY_BY_ID[id].dc),
+      dc: isDc(c.text),
       query: evidenceQuery(c.text),
       standards: standardsIn(c.text),
     };

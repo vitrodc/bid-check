@@ -7,9 +7,9 @@
    the reviewers' entries are saved. */
 import { extractPages, TEXT_EXT } from "/lib/extract.js";
 import {
-  analyzePackage, guessRole, ROLE_LABEL, CATEGORIES, CATEGORY_BY_ID, slccCheck, deliveryCheck, parseDate, peso, OFF_THE_SHELF_DAYS,
+  analyzePackage, isDc, guessRole, ROLE_LABEL, CATEGORIES, CATEGORY_BY_ID, slccCheck, deliveryCheck, parseDate, peso, OFF_THE_SHELF_DAYS,
 } from "/lib/analyze.js";
-import { matchRows, rowItem, specDraft, worse } from "/lib/specmatch.js";
+import { matchRows, rowItem, specDraft, worse, showValue, RULES, TOPICS } from "/lib/specmatch.js";
 
 let ctx; // { api, $, esc, me }
 const $ = (s, el = document) => el.querySelector(s);
@@ -310,6 +310,8 @@ async function openBid(id) {
     root().innerHTML = `<p class="error">Could not load this bid: ${esc(e.message)}</p><button class="ghost" data-go="#bids">Back to bids</button>`;
     return;
   }
+  // tag data center items with the current rules, also for bids saved before a change
+  for (const r of bid.analysis.requirements) r.dc = isDc(r.text);
   items = Object.fromEntries(bid.items.map((i) => [i.item, i]));
   suggest = {};
   filt = { scope: "dc", cat: "", status: "", q: "" };
@@ -387,6 +389,17 @@ function renderBid() {
   renderBulletins();
 }
 
+/* The drafting rules, listed for presales to review. */
+function rulesList() {
+  const figures = TOPICS.filter((t) => t.cmp).map((t) => `<li><b>${esc(t.label)}</b>: the clause's figure against the site's value</li>`);
+  const caps = RULES.map((r) => `<li><b>${esc(r.label)}</b>: ${esc(r.evidence)}</li>`);
+  return `<details class="rules"><summary>How drafts are made</summary>
+    <p class="small">A draft appears when every chosen site gives a clear answer. Yes in the table drafts Comply; No or Not available drafts Not comply; Optional, Negotiable, Customizeable or extra charge drafts Clarify. With several sites, the draft follows the weakest. TIA-942 design certification counts as compliance; Uptime "Tier III equivalent" drafts Clarify. Certifications a clause names are checked in the table for each site and in the certificate register for expiry.</p>
+    <p class="small"><b>Figures compared</b></p><ul class="small">${figures.join("")}</ul>
+    <p class="small"><b>Clause wording and what proves it</b></p><ul class="small">${caps.join("")}</ul>
+  </details>`;
+}
+
 function renderSites() {
   const el = $("#bid-sites");
   if (!el) return;
@@ -408,6 +421,7 @@ function renderSites() {
       missing.length ? ` <span class="st warn">Not in the current table</span> ${esc(missing.join(", "))}.` : ""
     }</p>
     <p class="source">Source: ${esc(specSource())}. Capacity and customer rows are left out of the bid check and its export.</p>
+    ${rulesList()}
   </fieldset>`;
 }
 
@@ -559,8 +573,8 @@ export function draftAnswer(r, certRows, deadline) {
    worse status of the two, with both notes. */
 function draftFor(r) {
   const c = certs ? draftAnswer(r, certs, deadlineDate()) : null;
-  let s = specs && r.dc ? specDraft(r.text, specs, bid.sites || [], specSource()) : null;
-  if (s) s = { ...s, evidence: [{ source: specs.source, path: specs.path, name: specs.name }] };
+  let s = specs && r.dc ? specDraft(r.text, specs, bid.sites || [], specSource(), { standards: r.standards, certs: certs || [] }) : null;
+  if (s) s = { ...s, evidence: [{ source: specs.source, path: specs.path, name: specs.name }, ...s.files] };
   if (!c || !s) return c || s;
   return { status: worse(c.status, s.status), note: c.note + "\n" + s.note, evidence: [...c.evidence, ...s.evidence] };
 }
@@ -571,7 +585,7 @@ function specCell(r) {
     .map(
       (row) =>
         `<div class="spec"><span class="muted">${esc(rowItem(row))}:</span> ${bid.sites
-          .map((x) => `${esc(x)} <b>${esc((row.values[x] || "no value").replace(/\s*\n\s*/g, "; "))}</b>`)
+          .map((x) => `${esc(x)} <b>${esc(showValue(row.values[x]) || "no value")}</b>`)
           .join(" · ")}</div>`,
     )
     .join("");
@@ -643,7 +657,8 @@ function renderReqs() {
   }
   const pend = pendingDrafts();
   el.innerHTML = `<p class="meta">${rows.length} shown. Data center items reviewed: ${c.reviewed} of ${c.total}.${
-    pend.length ? ` ${pend.length} draft answer${pend.length === 1 ? "" : "s"} from the certificate register and site specifications. <button class="link" id="accept-all">Accept all drafts</button>` : ""
+    pend.length ? ` ${pend.length} draft answer${pend.length === 1 ? "" : "s"} from the certificate register and site specifications. <button class="link" id="accept-all">Accept all drafts</button>` : ""}${
+    specs && !(bid.sites || []).length ? ` <span class="st warn">No sites chosen</span> Pick the sites to offer above to get drafts from the specifications table.` : ""
   }</p>
   <div class="table-wrap"><table class="data reqs"><thead><tr><th>Clause</th><th>Requirement</th><th>Bulletins, certificates and site values</th><th>Evidence</th><th>Status</th></tr></thead><tbody>
   ${rows
@@ -831,7 +846,7 @@ async function onClick(e) {
         certStatus,
         deadline: deadlineDate(),
         fileLink,
-        specs: specs ? { source: specSource(), sites: bid.sites || [], rows: (r) => (r.dc ? matchRows(r.text, specs, 4) : []), rowItem } : null,
+        specs: specs ? { source: specSource(), sites: bid.sites || [], rows: (r) => (r.dc ? matchRows(r.text, specs, 4) : []), rowItem, showValue } : null,
       });
     } catch (err) {
       alert("Export failed: " + err.message);

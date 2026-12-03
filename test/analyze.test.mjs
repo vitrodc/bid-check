@@ -119,3 +119,12 @@ test("roles, dates and amounts", () => {
   assert.equal(parseDate("23 November 2026 (12 noon)").getDate(), 23);
   assert.equal(parsePeso("Php525,525,000.00"), 525525000);
 });
+
+import { isDc } from "../public/lib/analyze.js";
+test("data center tagging leaves out IT equipment, SD-WAN and payment clauses", () => {
+  assert.ok(isDc("The proposed solution must be concurrently maintainable."));
+  assert.ok(isDc("Must include fiber cross connection up to Colocation Rack."));
+  assert.ok(!isDc("The SD-WAN solution shall support available incoming, outgoing, and bidirectional bandwidth."));
+  assert.ok(!isDc("Milestone 2 (Day 31-120): Hardware/Software delivery to Co-location Facility."));
+  assert.ok(!isDc("Must be factory pre-installed with the latest enterprise datacenter edition of the server operating system."));
+});
