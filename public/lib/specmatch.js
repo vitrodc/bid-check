@@ -275,12 +275,12 @@ export function showValue(v) {
   return t.replace(/\s*\n\s*/g, "; ");
 }
 
-const NEG = /^(?:no\b|none\b|not\s+(?:installed|available|applicable|provided)|n\/a\b|-$|prohibited|for future)/i;
+const NEG = /^(?:no\b|none\b|not\s+(?:installed|available|provided)|-$|prohibited|for future)/i;
 const MAYBE = /optional|negotiable|customi[sz]e|upon request|extra charge|as an option|individual quotation/i;
 /* true, false, "clarify" (offered as an option or at extra charge) or null (unclear). */
 function affirm(value, yes) {
   const t = showValue(value);
-  if (!t) return null;
+  if (!t || /^(?:n\/a|not applicable|landlord owned)\b/i.test(t)) return null;
   if (NEG.test(t)) return false;
   if (MAYBE.test(t)) return "clarify";
   if (/^yes\b/i.test(t) || /^24\s*x\s*7/i.test(t)) return true;
@@ -440,18 +440,18 @@ export function specDraft(text, grid, sites, source, opts = {}) {
     if (!c) continue;
     const need = c.need(text, topic.key);
     if (need == null) continue;
-    // one row per topic: the first row that states a value for the sites
-    for (const row of rows) {
+    // one row per topic, chosen once for the whole table (the first row that gives a
+    // comparable value for any site), so a site with no value is never compared on a
+    // different row
+    const row = rows.find((r) => Object.values(r.values).some((v) => !UNKNOWN.test(v) && c.check(v, need).ok !== null));
+    if (row) {
       const results = sites.map((site) => {
         const value = row.values[site];
         if (!value) return { site, ok: null, value: "" };
         if (UNKNOWN.test(value)) return { site, ok: null, value };
         return { site, value, ...c.check(value, need) };
       });
-      if (results.some((r) => r.ok !== null)) {
-        checks.push({ label: topic.label, need: c.show(need), results });
-        break;
-      }
+      if (results.some((r) => r.ok !== null)) checks.push({ label: topic.label, need: c.show(need), results });
     }
   }
   for (const rule of NOT_FACILITY.test(text) ? [] : RULES) {
@@ -483,5 +483,10 @@ export function specDraft(text, grid, sites, source, opts = {}) {
       : status === "clarify"
         ? "Offered as an option, at extra charge or as an equivalent rating; confirm before answering."
         : "Check the sheet; if correct, mark Not comply or propose another site.";
-  return { status, note: `Draft from ${source || "the site specifications table"}. ${lines.join(". ")}. ${tail}`, checks, files };
+  // short reasons for the draft badge, problems first
+  const order = (c) => (c.results.some((r) => r.ok === false) ? 0 : c.results.some((r) => r.ok === "clarify") ? 1 : 2);
+  const reasons = [...use]
+    .sort((a, b) => order(a) - order(b))
+    .map((c) => `${c.label}: asks ${c.need}; ${c.results.map((r) => `${r.site.replace(/^VITRO\s+/i, "")} ${(r.value && showValue(r.value).length <= 40 ? showValue(r.value) : r.have) || "no value"}${r.ok === false ? " ✗" : r.ok === "clarify" ? " ?" : " ✓"}`).join(", ")}`);
+  return { status, note: `Draft from ${source || "the site specifications table"}. ${lines.join(". ")}. ${tail}`, checks, files, reasons };
 }

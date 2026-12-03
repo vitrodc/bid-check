@@ -195,3 +195,4 @@ fieldset.sites legend { font-weight: 600; padding: 0 4px; }
 details.rules { margin-top: 8px; }
 details.rules summary { cursor: pointer; font-size: 13px; color: var(--cobalt); }
 details.rules ul { margin: 4px 0 8px; padding-left: 20px; }
+.suggest ul.why { margin: 4px 0 0; padding-left: 16px; color: var(--ink-muted); overflow-wrap: anywhere; }
