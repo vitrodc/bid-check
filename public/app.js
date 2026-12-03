@@ -1,7 +1,7 @@
 /* VITRO Bid Check: browser app. Bid checks (bids.js), library search, certificate
    register and folder sync.
    All data comes from this app's /api; identity comes from Cloudflare Access. */
-import { extract, TEXT_EXT, MAX_FILE } from "/lib/extract.js";
+import { extract, extractPages, TEXT_EXT, MAX_FILE } from "/lib/extract.js";
 import { detectCertificate, classify } from "/lib/certs.js";
 import { initBids, showBids } from "/bids.js";
 
@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" }) : "Never");
 const fmtDay = (iso) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString("en-PH", { day: "numeric", month: "short", year: "numeric" }) : "");
 const KIND_LABEL = { certificate: "Certificate", plan: "Plan or drawing", specification: "Specification", document: "Document" };
-const STATUS_LABEL = { ok: "Text indexed", scanned: "Scanned, name only", "name-only": "Name only", error: "Could not read" };
+const STATUS_LABEL = { ok: "Text indexed", ocr: "Text read by OCR", scanned: "Scanned, name only", "name-only": "Name only", error: "Could not read" };
 
 let me = { email: "", editor: false };
 let sources = [];
@@ -81,20 +81,43 @@ let searchTimer;
 const queueSearch = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 200); };
 
 /* ---------- certificates ---------- */
+const daysTo = (iso) => Math.floor((new Date(iso + "T23:59:59") - new Date()) / 86400000);
 function validity(expires) {
   if (!expires) return `<span class="st none">No expiry found</span>`;
-  const days = Math.floor((new Date(expires + "T23:59:59") - new Date()) / 86400000);
+  const days = daysTo(expires);
   if (days < 0) return `<span class="st bad">Expired</span>`;
   if (days <= 90) return `<span class="st warn">Expires in ${days} day${days === 1 ? "" : "s"}</span>`;
   return `<span class="st ok">Valid</span>`;
 }
-function checked(r) {
-  if (!r.confirmed_at) return `<span class="st none">Detected, unconfirmed</span>`;
-  const changed = r.modified > r.confirmed_at;
-  return `${changed ? `<span class="st warn">File changed since confirmed</span><br>` : ""}<span class="muted">Confirmed ${esc(fmtDay(new Date(r.confirmed_at).toISOString().slice(0, 10)))}<br>${esc(r.confirmed_by)}</span>`;
+const stateOf = (g) => (g.primary.confirmed_at ? "confirmed" : g.primary.auto ? "auto" : "check");
+function checked(g) {
+  const r = g.primary;
+  if (r.confirmed_at) {
+    const changed = g.rows.some((x) => x.confirmed_at && x.modified > x.confirmed_at);
+    return `${changed ? `<span class="st warn">File changed since confirmed</span><br>` : ""}<span class="st ok">Confirmed</span><br><span class="muted">${esc(fmtDay(new Date(r.confirmed_at).toISOString().slice(0, 10)))}<br>${esc(r.confirmed_by)}</span>`;
+  }
+  if (r.auto) return `<span class="st ok">Read automatically</span><br><span class="muted">All fields found. Bid checks use it until confirmed.</span>`;
+  return `<span class="st warn">Needs checking</span>`;
 }
 
 let certRows = [];
+let certGroups = [];
+let certFilter = "";
+let queue = null; // group keys waiting in the quick check
+
+function groupCerts(rows) {
+  const by = new Map();
+  for (const r of rows) {
+    if (!by.has(r.group)) by.set(r.group, []);
+    by.get(r.group).push(r);
+  }
+  const fields = (r) => ["standard", "issuer", "cert_no", "issued", "expires"].filter((k) => r[k]).length;
+  return [...by.entries()].map(([key, rs]) => {
+    const primary = rs.find((r) => r.confirmed_at) || [...rs].sort((a, b) => fields(b) - fields(a) || b.modified - a.modified)[0];
+    return { key, rows: rs, primary };
+  });
+}
+
 async function loadCerts() {
   const tbody = $("#cert-table tbody");
   try {
@@ -103,26 +126,38 @@ async function loadCerts() {
     tbody.innerHTML = `<tr><td colspan="9">Could not load the register: ${esc(e.message)}</td></tr>`;
     return;
   }
-  const today = new Date();
-  const confirmed = certRows.filter((r) => r.confirmed_at).length;
-  const expired = certRows.filter((r) => r.expires && new Date(r.expires + "T23:59:59") < today).length;
-  const soon = certRows.filter((r) => {
-    if (!r.expires) return false;
-    const d = (new Date(r.expires + "T23:59:59") - today) / 86400000;
-    return d >= 0 && d <= 90;
-  }).length;
+  certGroups = groupCerts(certRows);
+  const usable = certGroups.filter((g) => stateOf(g) !== "check");
+  const count = (st) => certGroups.filter((g) => stateOf(g) === st).length;
+  const soon = usable.filter((g) => g.primary.expires && daysTo(g.primary.expires) >= 0 && daysTo(g.primary.expires) <= 90).length;
+  const expired = usable.filter((g) => g.primary.expires && daysTo(g.primary.expires) < 0).length;
   $("#cert-summary").innerHTML = [
-    ["Certificate files", certRows.length],
-    ["Confirmed", confirmed],
+    ["Certificates", certGroups.length, `${certRows.length} files, copies grouped`],
+    ["Confirmed", count("confirmed")],
+    ["Read automatically", count("auto")],
+    ["Need checking", count("check")],
     ["Expire within 90 days", soon],
     ["Expired", expired],
-  ].map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="value">${v}</div></div>`).join("");
+  ].map(([l, v, sub]) => `<div class="kpi"><div class="label">${l}</div><div class="value">${v}</div>${sub ? `<div class="label">${sub}</div>` : ""}</div>`).join("");
 
+  $("#cert-tools").innerHTML = `
+    <label class="field">Show <select id="cert-filter">
+      <option value="">All certificates</option><option value="check">Need checking</option><option value="auto">Read automatically</option><option value="confirmed">Confirmed</option>
+    </select></label>
+    ${me.editor && count("check") + count("auto") ? `<button class="primary" id="cert-queue">Check certificates (${count("check") + count("auto")} waiting)</button>` : ""}`;
+  $("#cert-filter").value = certFilter;
+
+  const shown = certGroups.filter((g) => !certFilter || stateOf(g) === certFilter);
   if (!certRows.length) {
     tbody.innerHTML = `<tr><td colspan="9" class="muted">No certificate files found yet. Sync the presales folders under Sources.</td></tr>`;
+  } else if (!shown.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="muted">None in this view.</td></tr>`;
   } else {
-    tbody.innerHTML = certRows
-      .map((r) => `<tr>
+    tbody.innerHTML = shown
+      .map((g) => {
+        const r = g.primary;
+        const copies = g.rows.filter((x) => x !== r);
+        return `<tr>
         <td>${esc(r.standard || "")}${!r.standard ? '<span class="muted">Not detected</span>' : ""}</td>
         <td class="nowrap">${esc(r.rating || "")}</td>
         <td>${esc(r.issuer || "")}</td>
@@ -130,44 +165,103 @@ async function loadCerts() {
         <td class="nowrap">${esc(fmtDay(r.issued))}</td>
         <td class="nowrap">${esc(fmtDay(r.expires))}</td>
         <td>${validity(r.expires)}</td>
-        <td>${checked(r)}${me.editor ? `<br><button class="link" data-edit="${r.doc_id}">${r.confirmed_at ? "Edit" : "Check and confirm"}</button>` : ""}</td>
-        <td class="file"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a></td>
-      </tr>`)
+        <td>${checked(g)}${me.editor ? `<br><button class="link" data-edit="${esc(g.key)}">${r.confirmed_at ? "Edit" : "Check and confirm"}</button>` : ""}</td>
+        <td class="file"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a>${
+          copies.length
+            ? `<details><summary class="small">${copies.length} more cop${copies.length === 1 ? "y" : "ies"}</summary>${copies.map((c) => `<a class="small block" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.path)}</a>`).join("")}</details>`
+            : ""
+        }</td>
+      </tr>`;
+      })
       .join("");
   }
   const synced = sources.map((s) => s.syncedAt).filter(Boolean).sort().pop();
   $("#cert-source").textContent =
     `Source: certificate files in ${sources.map((s) => s.label).join(" and ")}` +
     (synced ? `, last synced ${fmtDate(synced)}.` : ".") +
-    " Unconfirmed rows were read automatically and must be checked against the certificate before use in a bid.";
+    " Copies of one certificate (same number and dates) are grouped. \"Read automatically\" means every field was found unambiguously in the file's own text; an editor should still confirm it." +
+    " Expiry counts include confirmed and automatically read certificates only.";
 }
 
-function openCert(id) {
-  const r = certRows.find((x) => x.doc_id === id);
-  if (!r) return;
+const CERT_FIELDS = ["standard", "rating", "issuer", "cert_no", "issued", "expires", "scope_note"];
+
+function markText(text, r) {
+  let h = esc(text);
+  const terms = [r.cert_no, r.standard, r.issuer, r.rating].filter((t) => t && t.length >= 3);
+  for (const t of terms) {
+    const re = new RegExp(esc(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "gi");
+    h = h.replace(re, (m) => `<mark>${m}</mark>`);
+  }
+  return h;
+}
+
+async function openCert(key) {
+  const g = certGroups.find((x) => x.key === key);
+  if (!g) return;
+  const r = g.primary;
   const f = $("#cert-form");
-  for (const k of ["standard", "rating", "issuer", "cert_no", "issued", "expires", "scope_note"]) f.elements[k].value = r[k] || "";
-  $("#cert-file").innerHTML = `File: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.path)}</a>`;
+  for (const k of CERT_FIELDS) f.elements[k].value = r[k] || "";
+  $("#cert-file").innerHTML = `File: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.path)}</a>${
+    g.rows.length > 1 ? `<br>Confirming also covers ${g.rows.length - 1} cop${g.rows.length === 2 ? "y" : "ies"} with the same number and dates.` : ""
+  }`;
   const d = r.detected || {};
   const bits = [];
+  if (r.text_status === "ocr") bits.push("Text read by OCR: check each field against the file");
   if (d.standards && d.standards.length > 1) bits.push("Standards mentioned: " + d.standards.join(", "));
   if (d.ambiguousDates && d.ambiguousDates.length) bits.push("Dates that could be read two ways: " + d.ambiguousDates.join(", "));
   $("#cert-detected").textContent = bits.join(". ");
   $("#cert-error").textContent = "";
   $("#cert-unconfirm").hidden = !r.confirmed_at;
-  f.dataset.id = id;
-  $("#cert-dialog").showModal();
+  $("#cert-skip").hidden = !queue;
+  $("#cert-progress").textContent = queue ? `${queue.done + 1} of ${queue.total}` : "";
+  f.dataset.key = key;
+  $("#cert-text").innerHTML = `<span class="muted">Loading the file's text...</span>`;
+  if (!$("#cert-dialog").open) $("#cert-dialog").showModal();
+  f.elements.standard.focus();
+  try {
+    const t = await api(`/api/docs/${r.doc_id}/text`);
+    if (f.dataset.key !== key) return;
+    $("#cert-text").innerHTML = t.text.trim() ? markText(t.text, r) : `<span class="muted">No text could be read from this file. Open it to check.</span>`;
+  } catch (e) {
+    $("#cert-text").textContent = "Could not load the text: " + e.message;
+  }
+}
+
+function startQueue() {
+  const order = { check: 0, auto: 1 };
+  const keys = certGroups.filter((g) => stateOf(g) !== "confirmed").sort((a, b) => order[stateOf(a)] - order[stateOf(b)]).map((g) => g.key);
+  if (!keys.length) return;
+  queue = { keys, done: 0, total: keys.length };
+  openCert(keys[0]);
+}
+function nextInQueue() {
+  queue.done++;
+  if (queue.done >= queue.keys.length) {
+    queue = null;
+    $("#cert-dialog").close();
+    loadCerts();
+    return;
+  }
+  openCert(queue.keys[queue.done]);
 }
 
 async function saveCert(ev) {
   const action = ev.submitter && ev.submitter.value;
-  if (action === "cancel") return;
+  if (action === "cancel") {
+    queue = null;
+    loadCerts();
+    return;
+  }
   ev.preventDefault();
+  if (action === "skip") return nextInQueue();
   const f = ev.target;
-  const body = Object.fromEntries(["standard", "rating", "issuer", "cert_no", "issued", "expires", "scope_note"].map((k) => [k, f.elements[k].value]));
+  const g = certGroups.find((x) => x.key === f.dataset.key);
+  const body = Object.fromEntries(CERT_FIELDS.map((k) => [k, f.elements[k].value]));
   body.confirmed = action !== "unconfirm";
+  body.also = g.rows.filter((x) => x !== g.primary).map((x) => x.doc_id);
   try {
-    await api(`/api/certs/${f.dataset.id}`, { method: "PATCH", body });
+    await api(`/api/certs/${g.primary.doc_id}`, { method: "PATCH", body });
+    if (queue) return nextInQueue();
     $("#cert-dialog").close();
     loadCerts();
   } catch (e) {
@@ -199,7 +293,8 @@ async function loadSources() {
           <dt>Synced by</dt><dd>${esc(s.syncedBy || "")}</dd>
           <dt>Files</dt><dd>${s.fileCount}</dd>
           <dt>Text indexed</dt><dd>${st.ok || 0}</dd>
-          <dt>Scanned, need OCR</dt><dd>${st.scanned || 0}</dd>
+          <dt>Text read by OCR</dt><dd>${st.ocr || 0}</dd>
+          <dt>Scanned, not yet read</dt><dd>${st.scanned || 0}</dd>
           <dt>Name only (drawings, images, large files)</dt><dd>${st["name-only"] || 0}</dd>
           <dt>Could not read</dt><dd>${st.error || 0}</dd>
           <dt>Certificates found</dt><dd>${(s.byKind || {}).certificate || 0}</dd>
@@ -207,6 +302,7 @@ async function loadSources() {
         ${me.editor
           ? `<div class="row">
               <button class="primary" data-sync="${esc(s.id)}">Sync from my laptop</button>
+              <label class="small"><input type="checkbox" data-ocr="${esc(s.id)}" checked> Read scanned files with OCR (first ${OCR_MAX_PAGES} pages, a few seconds a page)</label>
               <label class="small"><input type="checkbox" data-force="${esc(s.id)}"> Re-read every file</label>
             </div>
             <div class="bar" hidden><span></span></div>
@@ -217,6 +313,7 @@ async function loadSources() {
     .join("");
 }
 
+const OCR_MAX_PAGES = 20;
 const SKIP = /(^|\/)(\.|~\$|desktop\.ini$|thumbs\.db$|\.ds_store$)/i;
 
 async function walk(dir, prefix, out) {
@@ -266,7 +363,7 @@ async function pickFolder(sourceId) {
   return pickWithInput();
 }
 
-async function sync(sourceId, force) {
+async function sync(sourceId, force, ocr) {
   const card = document.querySelector(`.card[data-source="${sourceId}"]`);
   const log = $(".progress", card);
   const bar = $(".bar", card);
@@ -293,13 +390,13 @@ async function sync(sourceId, force) {
     }
     const manifest = await api(`/api/sources/${sourceId}/manifest`, {
       method: "POST",
-      body: { force, files: entries.map((e) => ({ path: e.path, size: e.file.size, modified: e.file.lastModified })) },
+      body: { force, ocr, files: entries.map((e) => ({ path: e.path, size: e.file.size, modified: e.file.lastModified })) },
     });
     say(`${manifest.total} files found. ${manifest.need.length} new or changed. ${manifest.removed} removed from the library.`);
     const need = new Set(manifest.need);
     const todo = entries.filter((e) => need.has(e.path));
 
-    let batch = [], batchChars = 0, done = 0, failed = 0, scanned = 0;
+    let batch = [], batchChars = 0, done = 0, failed = 0, scanned = 0, ocrDone = 0;
     const flush = async () => {
       if (!batch.length) return;
       await api(`/api/sources/${sourceId}/docs`, { method: "POST", body: { docs: batch } });
@@ -310,7 +407,16 @@ async function sync(sourceId, force) {
       const ext = (e.path.split(".").pop() || "").toLowerCase();
       const readable = TEXT_EXT.includes(ext) && e.file.size <= MAX_FILE;
       if (readable) say(`Reading ${e.path}`);
-      const r = await extract(e.file);
+      let r = await extract(e.file);
+      if (r.status === "scanned" && ocr) {
+        say(`  Scanned: reading with OCR`);
+        const p = await extractPages(e.file, { ocr: true, maxPages: OCR_MAX_PAGES });
+        const text = p.pages.map((x) => x.text).join("\n\f\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n");
+        if (p.ocrPages && text.replace(/\s+/g, "").length > 40) {
+          r = { text, pages: p.total || r.pages, status: "ocr" };
+          ocrDone++;
+        } else if (p.error) say(`  ${p.error}`);
+      }
       if (r.status === "error") { failed++; say(`  Could not read: ${r.error}`); }
       if (r.status === "scanned") scanned++;
       const cert = detectCertificate(r.text, e.path);
@@ -335,7 +441,7 @@ async function sync(sourceId, force) {
       method: "POST",
       body: { rootName: picked.root, updated: done, removed: manifest.removed, failed },
     });
-    say(`Done. ${done} files processed: ${scanned} scanned (searchable by name until OCR), ${failed} could not be read.`);
+    say(`Done. ${done} files processed: ${ocrDone} read by OCR, ${scanned} scanned and still searchable by name only, ${failed} could not be read.`);
   } catch (e) {
     say("Sync stopped: " + e.message + ". Run it again to continue; finished files are kept.");
   } finally {
@@ -365,11 +471,32 @@ async function start() {
   $("#f-source").addEventListener("change", runSearch);
   $("#f-kind").addEventListener("change", runSearch);
   $("#cert-form").addEventListener("submit", saveCert);
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "cert-filter") {
+      certFilter = e.target.value;
+      loadCerts();
+    }
+  });
+  // Enter confirms in the quick check (the first button in the form is Cancel)
+  $("#cert-form").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.tagName === "INPUT") {
+      e.preventDefault();
+      $("#cert-form").requestSubmit($("#cert-confirm"));
+    }
+  });
+  $("#cert-dialog").addEventListener("close", () => {
+    if (queue) {
+      queue = null;
+      loadCerts();
+    }
+  });
   document.addEventListener("click", (e) => {
+    if (e.target.id === "cert-queue") return startQueue();
     const t = e.target.closest("[data-sync],[data-edit]");
     if (!t) return;
-    if (t.dataset.sync) sync(t.dataset.sync, !!(document.querySelector(`[data-force="${t.dataset.sync}"]`) || {}).checked);
-    if (t.dataset.edit) openCert(Number(t.dataset.edit));
+    if (t.dataset.sync)
+      sync(t.dataset.sync, !!(document.querySelector(`[data-force="${t.dataset.sync}"]`) || {}).checked, !!(document.querySelector(`[data-ocr="${t.dataset.sync}"]`) || {}).checked);
+    if (t.dataset.edit) openCert(t.dataset.edit);
   });
 
   initBids({ api, me, sources: () => sources });

@@ -58,8 +58,9 @@
     <section id="certs" role="tabpanel" aria-labelledby="tab-certs" hidden>
       <p class="eyebrow">Certificate register</p>
       <h1>Certifications on file and when they expire</h1>
-      <p class="lede">Read automatically from certificate files in the library. A row counts only once an editor has checked it against the file and confirmed it.</p>
+      <p class="lede">Read automatically from certificate files in the library. Copies of the same certificate are grouped. Bid checks use confirmed certificates and clean automatic reads; anything incomplete waits for an editor to check it against the file.</p>
       <div class="summary" id="cert-summary"></div>
+      <div class="filters" id="cert-tools"></div>
       <div class="table-wrap">
         <table class="data" id="cert-table">
           <thead>
@@ -104,27 +105,34 @@
     <span id="build"></span>
   </footer>
 
-  <dialog id="cert-dialog" aria-labelledby="cert-dialog-title">
+  <dialog id="cert-dialog" class="wide" aria-labelledby="cert-dialog-title">
     <form method="dialog" id="cert-form">
-      <p class="eyebrow">Confirm certificate</p>
+      <div class="row between"><p class="eyebrow">Check certificate</p><p class="small" id="cert-progress"></p></div>
       <h2 id="cert-dialog-title">Check each field against the file</h2>
       <p class="small" id="cert-file"></p>
-      <div class="grid">
-        <label>Standard <input name="standard" maxlength="120"></label>
-        <label>Rating or level <input name="rating" maxlength="80" placeholder="e.g. Rated-3, Tier III"></label>
-        <label>Issuing body <input name="issuer" maxlength="120"></label>
-        <label>Certificate no. <input name="cert_no" maxlength="80"></label>
-        <label>Issued <input name="issued" type="date"></label>
-        <label>Expires <input name="expires" type="date"></label>
-        <label class="wide">Scope and notes <textarea name="scope_note" rows="3" maxlength="1000" placeholder="Site and scope covered, as written on the certificate"></textarea></label>
+      <div class="split">
+        <div>
+          <div class="grid">
+            <label>Standard <input name="standard" maxlength="120"></label>
+            <label>Rating or level <input name="rating" maxlength="80" placeholder="e.g. Rated-3, Tier III"></label>
+            <label>Issuing body <input name="issuer" maxlength="120"></label>
+            <label>Certificate no. <input name="cert_no" maxlength="80"></label>
+            <label>Issued <input name="issued" type="date"></label>
+            <label>Expires <input name="expires" type="date"></label>
+            <label class="wide">Scope and notes <textarea name="scope_note" rows="3" maxlength="1000" placeholder="Site and scope covered, as written on the certificate"></textarea></label>
+          </div>
+          <p class="small" id="cert-detected"></p>
+        </div>
+        <div><p class="small">Text from the file, detected values highlighted</p><div class="doctext" id="cert-text"></div></div>
       </div>
-      <p class="small" id="cert-detected"></p>
       <p class="error" id="cert-error" role="alert"></p>
       <div class="actions">
-        <button value="cancel" formnovalidate class="ghost">Cancel</button>
+        <button value="cancel" formnovalidate class="ghost">Close</button>
         <button value="unconfirm" class="ghost" id="cert-unconfirm">Mark unconfirmed</button>
-        <button value="confirm" class="primary">Confirm</button>
+        <button value="skip" formnovalidate class="ghost" id="cert-skip">Skip</button>
+        <button value="confirm" class="primary" id="cert-confirm">Confirm</button>
       </div>
+      <p class="small">Enter confirms. Esc closes.</p>
     </form>
   </dialog>
 

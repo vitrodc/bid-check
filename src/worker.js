@@ -21,7 +21,7 @@ import { SOURCES, fileUrl } from "./sources.js";
 import { ftsQuery, ftsAny } from "./search.js";
 
 const KINDS = ["certificate", "plan", "specification", "document"];
-const TEXT_STATUS = ["ok", "scanned", "name-only", "error"];
+const TEXT_STATUS = ["ok", "ocr", "scanned", "name-only", "error"];
 const MAX_BODY = 400_000; // characters of extracted text kept per file
 const MAX_MANIFEST = 20_000;
 const MAX_DOCS_PER_CALL = 25;
@@ -173,7 +173,7 @@ async function manifest(env, me, sourceId, req) {
   const need = [];
   for (const [path, f] of incoming) {
     const k = known.get(path);
-    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error") need.push(path);
+    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned")) need.push(path);
   }
   const gone = existing.filter((r) => !incoming.has(r.path));
   for (let i = 0; i < gone.length; i += 30) {
@@ -307,6 +307,27 @@ async function search(env, url) {
   return json({ query: q, results: withLinks(rows) });
 }
 
+/* Copies of one certificate (same number and expiry, or same standard and dates)
+   share a group, so one confirmation covers them all. */
+export function certGroup(r) {
+  const no = String(r.cert_no || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (no.length >= 4) return `no:${no}|${r.expires || ""}`;
+  if (r.standard && (r.issued || r.expires)) return `std:${r.standard}|${r.issued || ""}|${r.expires || ""}`;
+  return `doc:${r.doc_id}`;
+}
+
+/* A clean read: every field found, dates unambiguous, from a PDF's own text layer
+   (not OCR). Bid checks may use it before an editor confirms it, labelled as such. */
+export function cleanRead(r, detected) {
+  return (
+    !r.confirmed_at &&
+    r.text_status === "ok" &&
+    !!(r.standard && r.issuer && r.cert_no && r.issued && r.expires) &&
+    !((detected && detected.ambiguousDates) || []).length &&
+    r.issued < r.expires
+  );
+}
+
 async function certs(env) {
   const rows = (
     await env.DB.prepare(
@@ -315,8 +336,17 @@ async function certs(env) {
     ).all()
   ).results;
   return json({
-    results: withLinks(rows).map((r) => ({ ...r, detected: JSON.parse(r.detected || "{}") })),
+    results: withLinks(rows).map((r) => {
+      const detected = JSON.parse(r.detected || "{}");
+      return { ...r, detected, group: certGroup(r), auto: cleanRead(r, detected) };
+    }),
   });
+}
+
+async function docText(env, id) {
+  const row = await env.DB.prepare("SELECT d.name, d.text_status, f.body FROM docs d JOIN docs_fts f ON f.rowid = d.id WHERE d.id = ?").bind(id).first();
+  if (!row) throw new HttpError(404, "no such file");
+  return json({ name: row.name, textStatus: row.text_status, text: String(row.body || "").slice(0, 12000) });
 }
 
 async function editCert(env, me, docId, req) {
@@ -338,13 +368,18 @@ async function editCert(env, me, docId, req) {
     scope_note: str(b.scope_note, 1000).trim() || null,
   };
   const confirm = b.confirmed !== false;
-  await env.DB.prepare(
-    `UPDATE certs SET standard = ?, rating = ?, issuer = ?, cert_no = ?, issued = ?, expires = ?, scope_note = ?,
-       confirmed_by = ?, confirmed_at = ? WHERE doc_id = ?`,
-  )
-    .bind(f.standard, f.rating, f.issuer, f.cert_no, f.issued, f.expires, f.scope_note, confirm ? me : null, confirm ? Date.now() : null, docId)
-    .run();
-  await audit(env, me, confirm ? "cert-confirm" : "cert-unconfirm", { docId, ...f });
+  // copies of the same certificate, confirmed together
+  const ids = [docId, ...(Array.isArray(b.also) ? b.also.filter((x) => Number.isInteger(x) && x > 0 && x !== docId).slice(0, 100) : [])];
+  const now = Date.now();
+  await env.DB.batch(
+    ids.map((id) =>
+      env.DB.prepare(
+        `UPDATE certs SET standard = ?, rating = ?, issuer = ?, cert_no = ?, issued = ?, expires = ?, scope_note = ?,
+           confirmed_by = ?, confirmed_at = ? WHERE doc_id = ?`,
+      ).bind(f.standard, f.rating, f.issuer, f.cert_no, f.issued, f.expires, f.scope_note, confirm ? me : null, confirm ? now : null, id),
+    ),
+  );
+  await audit(env, me, confirm ? "cert-confirm" : "cert-unconfirm", { docId, also: ids.slice(1), ...f });
   return json({ ok: true });
 }
 
@@ -518,6 +553,8 @@ async function api(req, env, me, url) {
   if (p === "/api/sources" && m === "GET") return json({ sources: await sourcesSummary(env) });
   if (p === "/api/search" && m === "GET") return search(env, url);
   if (p === "/api/certs" && m === "GET") return certs(env);
+  let d = p.match(/^\/api\/docs\/(\d+)\/text$/);
+  if (d && m === "GET") return docText(env, Number(d[1]));
   if (p === "/api/search/batch" && m === "POST") return searchBatch(env, req);
   if (p === "/api/bids" && m === "GET") return listBids(env);
   if (p === "/api/bids" && m === "POST") return createBid(env, me, req);
