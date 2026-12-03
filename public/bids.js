@@ -37,6 +37,36 @@ export function initBids(c) {
   window.addEventListener("hashchange", route);
   document.addEventListener("click", onClick);
   document.addEventListener("change", onChange);
+  document.addEventListener("input", (e) => {
+    if (e.target.id === "nb-title" && draft) draft.title = e.target.value;
+  });
+  // drag and drop onto the new-bid drop zone
+  const zone = (e) => e.target.closest && e.target.closest("#nb-drop");
+  for (const type of ["dragenter", "dragover"]) {
+    document.addEventListener(type, (e) => {
+      if (!zone(e) || !draft || draft.reading) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      zone(e).classList.add("over");
+    });
+  }
+  document.addEventListener("dragleave", (e) => {
+    if (zone(e) && !zone(e).contains(e.relatedTarget)) zone(e).classList.remove("over");
+  });
+  document.addEventListener("drop", (e) => {
+    const z = zone(e);
+    if (!z) {
+      // a file dropped anywhere else would make the browser leave the page
+      if (e.dataTransfer && e.dataTransfer.types.includes("Files")) e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    z.classList.remove("over");
+    if (draft && !draft.reading) addDraftFiles([...e.dataTransfer.files]);
+  });
+  document.addEventListener("dragover", (e) => {
+    if (!zone(e) && e.dataTransfer && e.dataTransfer.types.includes("Files")) e.preventDefault();
+  });
   $("#rv-q").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -71,9 +101,11 @@ async function listBids() {
   try {
     rows = (await ctx.api("/api/bids")).results;
   } catch (e) {
+    if (!$("#bid-list")) return;
     $("#bid-list").innerHTML = `<p class="error">Could not load bids: ${esc(e.message)}</p>`;
     return;
   }
+  if (!$("#bid-list")) return; // the person moved on while the list loaded
   if (!rows.length) {
     $("#bid-list").innerHTML = `<div class="empty">No bid checks yet. Start one with the documents from PhilGEPS (Philippine Government Electronic Procurement System) or the procuring entity.</div>`;
     return;
@@ -101,21 +133,54 @@ async function listBids() {
 let draft = null; // { files: [{ file, role, pages, status, error, ocrPages }], analysis }
 
 function newBid() {
-  draft = { files: [], analysis: null };
+  // The draft lives in memory until it is saved or cancelled, so switching tabs and
+  // coming back keeps the files and anything already read.
+  if (!draft) draft = { files: [], analysis: null, title: "", reading: false, progress: "", frac: 0 };
   root().innerHTML = `<p class="eyebrow">New bid check</p>
     <h1>Load the bid documents</h1>
     <p class="lede">Add the bidding documents (with the Bid Data Sheet), the Terms of Reference or Technical Specifications, and every bid bulletin issued so far. Files are read on this computer; only the analysis is saved.</p>
     <div class="card">
-      <div class="row gap">
-        <label class="ghost-file"><input type="file" id="nb-files" multiple accept="${TEXT_EXT.map((e) => "." + e).join(",")}"> Add files</label>
-        <label class="small"><input type="checkbox" id="nb-ocr" checked> Read scanned pages with OCR (optical character recognition). Slower: a few seconds a page.</label>
+      <div class="drop" id="nb-drop">
+        <p><b>Drop files here</b> or</p>
+        <label class="ghost-file"><input type="file" id="nb-files" multiple accept="${TEXT_EXT.map((e) => "." + e).join(",")}"> Choose files</label>
+        <p class="small">PDF, Word, Excel, PowerPoint or text.</p>
       </div>
+      <label class="small"><input type="checkbox" id="nb-ocr" ${draft.noOcr ? "" : "checked"}> Read scanned pages with OCR (optical character recognition). Slower: a few seconds a page.</label>
       <div id="nb-table"></div>
-      <div class="bar" hidden id="nb-bar"><span></span></div>
-      <p class="meta" id="nb-progress" aria-live="polite"></p>
-      <div class="row gap"><button class="primary" id="nb-read" disabled>Read files</button><button class="ghost" data-go="#bids">Cancel</button></div>
+      <div class="bar" ${draft.reading ? "" : "hidden"} id="nb-bar"><span></span></div>
+      <p class="meta" id="nb-progress" aria-live="polite">${esc(draft.progress)}</p>
+      <div class="row gap"><button class="primary" id="nb-read" disabled>Read files</button><button class="ghost" id="nb-cancel">Cancel</button></div>
     </div>
     <div id="nb-result"></div>`;
+  renderDraftFiles();
+  setProgress(draft.progress, draft.frac);
+  if (draft.analysis) renderDraftResult();
+}
+
+function setProgress(text, frac) {
+  draft.progress = text;
+  if (frac !== undefined) draft.frac = frac;
+  const p = $("#nb-progress");
+  if (p) p.textContent = text;
+  const bar = $("#nb-bar");
+  if (bar) {
+    bar.hidden = !draft.reading;
+    $("span", bar).style.width = Math.round((draft.frac || 0) * 100) + "%";
+  }
+}
+
+function addDraftFiles(list) {
+  const skipped = [];
+  for (const f of list) {
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (!TEXT_EXT.includes(ext)) {
+      skipped.push(f.name);
+      continue;
+    }
+    if (!draft.files.some((x) => x.file.name === f.name && x.file.size === f.size)) draft.files.push({ file: f, role: "other" });
+  }
+  renderDraftFiles();
+  if (skipped.length) setProgress(`Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} Bid Check cannot read: ${skipped.join(", ")}.`);
 }
 
 function renderDraftFiles() {
@@ -134,63 +199,75 @@ function renderDraftFiles() {
     </tr>`,
     )
     .join("")}</tbody></table></div>`;
-  $("#nb-read").disabled = !draft.files.some((f) => !f.pages);
+  $("#nb-read").disabled = draft.reading || !draft.files.some((f) => !f.pages);
 }
 
 async function readDraft() {
-  const btn = $("#nb-read");
-  btn.disabled = true;
-  const bar = $("#nb-bar");
-  bar.hidden = false;
-  const ocr = $("#nb-ocr").checked;
-  const say = (s) => ($("#nb-progress").textContent = s);
+  if (draft.reading) return;
+  const d = draft;
+  d.reading = true;
+  d.noOcr = !$("#nb-ocr").checked;
+  renderDraftFiles();
   window.onbeforeunload = () => "Reading in progress";
   try {
-    const todo = draft.files.filter((f) => !f.pages);
+    const todo = d.files.filter((f) => !f.pages);
     for (const [k, f] of todo.entries()) {
       const r = await extractPages(f.file, {
-        ocr,
+        ocr: !d.noOcr,
         onProgress: (p) => {
-          say(`${f.file.name}: ${p.ocr ? "OCR on" : "reading"} page ${p.page} of ${p.pages}`);
-          $("span", bar).style.width = Math.round(((k + p.page / p.pages) / todo.length) * 100) + "%";
+          if (draft === d) setProgress(`${f.file.name}: ${p.ocr ? "OCR on" : "reading"} page ${p.page} of ${p.pages}`, (k + p.page / p.pages) / todo.length);
         },
       });
       Object.assign(f, { pages: r.pages, status: r.status, error: r.error, ocrPages: r.ocrPages || 0 });
       f.role = r.pages.length ? guessRole(f.file.name, r.pages.slice(0, 3).map((p) => p.text).join("\n")) : "other";
-      renderDraftFiles();
+      if (draft === d && $("#nb-table")) renderDraftFiles();
     }
-    const warn = draft.files.filter((f) => f.error).map((f) => `${f.file.name}: ${f.error}`);
-    say(`Read ${draft.files.length} file${draft.files.length === 1 ? "" : "s"}. Check the "Treat as" column, then review the result below.${warn.length ? " " + warn.join(" ") : ""}`);
+    d.reading = false;
+    const warn = d.files.filter((f) => f.error).map((f) => `${f.file.name}: ${f.error}`);
+    if (draft === d) setProgress(`Read ${d.files.length} file${d.files.length === 1 ? "" : "s"}. Check the "Treat as" column, then review the result below.${warn.length ? " " + warn.join(" ") : ""}`, 1);
   } catch (e) {
-    say("Reading stopped: " + e.message);
+    d.reading = false;
+    if (draft === d) setProgress("Reading stopped: " + e.message);
   } finally {
-    window.onbeforeunload = null;
-    bar.hidden = true;
+    d.reading = false;
+    window.onbeforeunload = draft && draft.files.length ? () => "Bid not saved" : null;
   }
-  analyseDraft();
+  if (draft === d && $("#nb-table")) {
+    renderDraftFiles();
+    analyseDraft();
+  }
 }
 
 function analyseDraft() {
   const docs = draft.files.filter((f) => f.pages && f.pages.length && f.role !== "other").map((f) => ({ name: f.file.name, role: f.role, pages: f.pages }));
   const out = $("#nb-result");
-  if (!docs.length) return (out.innerHTML = "");
+  if (!docs.length) {
+    draft.analysis = null;
+    return (out.innerHTML = "");
+  }
   const a = analyzePackage(docs);
   for (const f of draft.files.filter((x) => x.role === "other" && x.pages)) a.files.push({ name: f.file.name, role: "other", pages: f.pages.length, ocrPages: f.ocrPages });
   draft.analysis = a;
+  renderDraftResult();
+}
+
+function renderDraftResult() {
+  const a = draft.analysis;
+  const out = $("#nb-result");
   const dc = a.requirements.filter((r) => r.dc).length;
   const factCount = Object.keys(a.facts).filter((k) => a.facts[k].label).length;
   const missing = [];
   if (!a.facts.abc) missing.push("the ABC (Approved Budget for the Contract)");
   if (!a.facts.deadline) missing.push("the bid deadline");
   if (!a.facts.slccMin) missing.push("the SLCC minimum");
-  if (!docs.some((d) => d.role === "bulletin")) missing.push("bid bulletins (none loaded)");
+  if (!a.files.some((d) => d.role === "bulletin")) missing.push("bid bulletins (none loaded)");
   out.innerHTML = `<div class="card mt">
     <h2>What Bid Check found</h2>
     <div class="summary">
       ${kpi("Eligibility terms", factCount)}${kpi("Requirements", a.requirements.length)}${kpi("Data center requirements", dc)}${kpi("Bulletin items", a.bulletins.length)}
     </div>
     ${missing.length ? `<p class="small"><span class="st warn">Not found</span> ${esc(missing.join("; "))}. Check the "Treat as" column, or enter these by hand in the bid view.</p>` : ""}
-    <label class="field">Bid name <input id="nb-title" maxlength="200" value="${esc((a.facts.title && a.facts.title.value) || draft.files[0].file.name.replace(/\.[^.]+$/, ""))}"></label>
+    <label class="field">Bid name <input id="nb-title" maxlength="200" value="${esc(draft.title || (a.facts.title && a.facts.title.value) || draft.files[0].file.name.replace(/\.[^.]+$/, ""))}"></label>
     <p class="error" id="nb-error" role="alert"></p>
     <div class="row gap"><button class="primary" id="nb-save">Save and start review</button></div>
   </div>`;
@@ -203,6 +280,7 @@ async function saveDraft() {
   try {
     const r = await ctx.api("/api/bids", { method: "POST", body: { title: $("#nb-title").value, analysis: draft.analysis } });
     draft = null;
+    window.onbeforeunload = null;
     go("#bid/" + r.id);
   } catch (e) {
     $("#nb-error").textContent = e.message;
@@ -223,7 +301,9 @@ export const bulId = (n) => "b:" + n;
 async function openBid(id) {
   root().innerHTML = `<p class="meta">Loading bid...</p>`;
   try {
-    bid = await ctx.api("/api/bids/" + id);
+    const b = await ctx.api("/api/bids/" + id);
+    if (location.hash !== "#bid/" + id) return; // moved on while it loaded
+    bid = b;
   } catch (e) {
     root().innerHTML = `<p class="error">Could not load this bid: ${esc(e.message)}</p><button class="ghost" data-go="#bids">Back to bids</button>`;
     return;
@@ -400,16 +480,35 @@ const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 export function certStatus(std, certRows, deadline) {
   const n = norm(std).replace(/^isoiec/, "iso");
   const hits = certRows.filter((c) => c.standard && norm(c.standard).replace(/^isoiec/, "iso").replace(/^ansi/, "").includes(n));
-  if (!hits.length) return { tone: "bad", label: `${std}: not in the register` };
+  const file = (c) => ({ source: c.source, path: c.path, name: c.name });
+  if (!hits.length) return { kind: "missing", tone: "bad", label: `${std}: not in the register` };
   const confirmed = hits.filter((c) => c.confirmed_at);
   const ref = deadline || new Date();
   const valid = confirmed.filter((c) => !c.expires || new Date(c.expires + "T23:59:59") >= ref);
   if (valid.length) {
     const best = valid.sort((a, b) => (b.expires || "9999").localeCompare(a.expires || "9999"))[0];
-    return { tone: "ok", label: `${std}: on file${best.expires ? ", valid to " + best.expires : ""}`, url: best.url };
+    return { kind: "valid", tone: "ok", label: `${std}: on file${best.expires ? ", valid to " + best.expires : ""}`, url: best.url, file: file(best) };
   }
-  if (confirmed.length) return { tone: "bad", label: `${std}: on file, expires before the ${deadline ? "bid deadline" : "current date"}`, url: confirmed[0].url };
-  return { tone: "warn", label: `${std}: on file, not yet confirmed`, url: hits[0].url };
+  if (confirmed.length) return { kind: "expired", tone: "bad", label: `${std}: on file, expires before the ${deadline ? "bid deadline" : "current date"}`, url: confirmed[0].url, file: file(confirmed[0]) };
+  const best = hits.sort((a, b) => (b.expires || "").localeCompare(a.expires || ""))[0];
+  return { kind: "unconfirmed", tone: "warn", label: `${std}: on file, not yet confirmed`, url: best.url, file: file(best) };
+}
+
+/* A draft answer for a clause that names a certification standard, from the certificate
+   register. Only a suggestion: nothing is saved until a reviewer accepts it. */
+export function draftAnswer(r, certRows, deadline) {
+  if (!certRows || !r.standards || !r.standards.length) return null;
+  const cs = r.standards.map((s) => certStatus(s, certRows, deadline));
+  const labels = cs.map((x) => x.label).join("; ");
+  const evidence = cs.filter((x) => x.file).map((x) => x.file);
+  const eq = /\bequivalent\b/i.test(r.text) ? " The clause accepts an equivalent certification." : "";
+  if (cs.some((x) => x.kind === "missing"))
+    return { status: "clarify", evidence, note: `Draft from the certificate register: ${labels}. Check whether VITRO holds this certification.${eq}` };
+  if (cs.some((x) => x.kind === "expired"))
+    return { status: "not-comply", evidence, note: `Draft from the certificate register: ${labels}. Renewal is needed before the bid deadline.${eq}` };
+  if (cs.some((x) => x.kind === "unconfirmed"))
+    return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Confirm the certificate and its scope before submission.` };
+  return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Check that the certificate's scope covers the proposed site.` };
 }
 
 function visibleReqs() {
@@ -443,6 +542,32 @@ function fileLink(e) {
   return s ? s.web + "/" + e.path.split("/").map(encodeURIComponent).join("/") + "?web=1" : "#";
 }
 
+function pendingDrafts() {
+  if (!certs) return [];
+  const dl = deadlineDate();
+  return A()
+    .requirements.map((r, i) => ({ id: reqId(i), d: (items[reqId(i)] || {}).status && items[reqId(i)].status !== "not-reviewed" ? null : draftAnswer(r, certs, dl) }))
+    .filter((x) => x.d);
+}
+function suggestCell(r, id, dl) {
+  const cur = (items[id] || {}).status || "not-reviewed";
+  const d = cur === "not-reviewed" && certs ? draftAnswer(r, certs, dl) : null;
+  if (!d) return "";
+  return `<div class="suggest"><span class="st ${STATUS[d.status].tone}">Draft: ${esc(STATUS[d.status].label)}</span> <button class="link" data-accept="${esc(id)}">Accept</button></div>`;
+}
+async function acceptDrafts(ids) {
+  const dl = deadlineDate();
+  for (const id of ids) {
+    const r = A().requirements[Number(id.slice(2))];
+    const d = draftAnswer(r, certs, dl);
+    if (!d) continue;
+    const cur = items[id] || {};
+    const evidence = [...(cur.evidence || [])];
+    for (const e of d.evidence) if (!evidence.some((x) => x.source === e.source && x.path === e.path)) evidence.push(e);
+    await saveItem(id, { status: d.status, note: cur.note ? cur.note + "\n" + d.note : d.note, evidence });
+  }
+}
+
 function renderReqs() {
   const el = $("#bid-reqs");
   if (!el || !bid) return;
@@ -453,7 +578,10 @@ function renderReqs() {
     el.innerHTML = `<div class="empty">${A().requirements.length ? "No requirements match these filters." : "No numbered requirements were found. Check that the Terms of Reference is loaded and marked as such."}</div>`;
     return;
   }
-  el.innerHTML = `<p class="meta">${rows.length} shown. Data center items reviewed: ${c.reviewed} of ${c.total}.</p>
+  const pend = pendingDrafts();
+  el.innerHTML = `<p class="meta">${rows.length} shown. Data center items reviewed: ${c.reviewed} of ${c.total}.${
+    pend.length ? ` ${pend.length} draft answer${pend.length === 1 ? "" : "s"} from the certificate register. <button class="link" id="accept-all">Accept all drafts</button>` : ""
+  }</p>
   <div class="table-wrap"><table class="data reqs"><thead><tr><th>Clause</th><th>Requirement</th><th>Bulletins and certificates</th><th>Evidence</th><th>Status</th></tr></thead><tbody>
   ${rows
     .map(({ r, i }) => {
@@ -467,7 +595,7 @@ function renderReqs() {
           ${it.note ? `<div class="note">${esc(it.note)}</div>` : ""}</td>
         <td class="file">${bul.join("<br>")}${cs.map((x) => `<div><span class="st ${x.tone}">${esc(x.label)}</span></div>`).join("")}</td>
         <td class="file">${evidenceCell(id)}</td>
-        <td>${statusSelect(id)}<br><button class="link" data-review="${esc(id)}">Note and evidence</button>${it.updated_by ? `<div class="muted small">${esc(it.updated_by)}</div>` : ""}</td>
+        <td>${statusSelect(id)}<br><button class="link" data-review="${esc(id)}">Note and evidence</button>${it.updated_by ? `<div class="muted small">${esc(it.updated_by)}</div>` : ""}${suggestCell(r, id, dl)}</td>
       </tr>`;
     })
     .join("")}</tbody></table></div>`;
@@ -573,10 +701,16 @@ function formData(form) {
 }
 
 async function onClick(e) {
-  const t = e.target.closest("[data-go],[data-remove],[data-review],[data-bul],[data-req],[data-ev-add],[data-ev-remove],#nb-read,#nb-save,#bid-export,#bid-delete,#rv-search");
+  const t = e.target.closest("[data-go],[data-remove],[data-review],[data-bul],[data-req],[data-ev-add],[data-ev-remove],[data-accept],#accept-all,#nb-read,#nb-save,#nb-cancel,#bid-export,#bid-delete,#rv-search");
   if (!t || !root() || !root().contains(t) && !$("#review-dialog").contains(t)) return;
   if (t.dataset.go) return go(t.dataset.go);
   if (t.id === "nb-read") return readDraft();
+  if (t.id === "nb-cancel") {
+    if (draft && draft.files.length && !confirm("Discard the files loaded for this bid check?")) return;
+    draft = null;
+    window.onbeforeunload = null;
+    return go("#bids");
+  }
   if (t.id === "nb-save") return saveDraft();
   if (t.dataset.remove) {
     draft.files.splice(Number(t.dataset.remove), 1);
@@ -613,6 +747,18 @@ async function onClick(e) {
     return renderEvidencePicker(dlg.found || []);
   }
   if (t.id === "rv-search") return searchEvidence();
+  if (t.dataset.accept || t.id === "accept-all") {
+    const ids = t.dataset.accept ? [t.dataset.accept] : pendingDrafts().map((x) => x.id);
+    if (t.id === "accept-all" && !confirm(`Accept ${ids.length} draft answers? Each one is saved under your name and can be changed later.`)) return;
+    t.disabled = true;
+    try {
+      await acceptDrafts(ids);
+    } catch (err) {
+      alert("Not saved: " + err.message);
+      t.disabled = false;
+    }
+    return;
+  }
   if (t.id === "bid-export") {
     t.disabled = true;
     try {
@@ -640,9 +786,9 @@ async function onChange(e) {
   const t = e.target;
   if (!root() || !root().contains(t)) return;
   if (t.id === "nb-files") {
-    for (const f of t.files) if (!draft.files.some((x) => x.file.name === f.name && x.file.size === f.size)) draft.files.push({ file: f, role: "other" });
+    addDraftFiles([...t.files]);
     t.value = "";
-    return renderDraftFiles();
+    return;
   }
   if (t.dataset.role !== undefined) {
     draft.files[Number(t.dataset.role)].role = t.value;
