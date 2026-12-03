@@ -29,7 +29,7 @@
     // From Zero Trust > Access > Applications > bid-check. Until both are set the
     // Worker refuses every request (fails closed).
     "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": "",
+    "ACCESS_AUD": "3c5dffdb5e9d4ffce7799bb73ba3e4d857e5e0b562aa389a5cf309d31ed54dc8",
     // Who may sync the evidence library and confirm certificate details. Everyone else
     // who passes Access can search and read.
     "EDITORS": "ovreyes@vitrodc.com,rskho@vitrodc.com"
