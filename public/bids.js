@@ -575,8 +575,10 @@ function draftFor(r) {
   const c = certs ? draftAnswer(r, certs, deadlineDate()) : null;
   let s = specs && r.dc ? specDraft(r.text, specs, bid.sites || [], specSource(), { standards: r.standards, certs: certs || [] }) : null;
   if (s) s = { ...s, evidence: [{ source: specs.source, path: specs.path, name: specs.name }, ...s.files] };
-  if (!c || !s) return c || s;
-  return { status: worse(c.status, s.status), note: c.note + "\n" + s.note, evidence: [...c.evidence, ...s.evidence] };
+  const certReasons = (d) => (d ? [d.note.replace(/^Draft from the certificate register:\s*/, "").split(/\.\s/)[0]] : []);
+  if (c && !s) return { ...c, reasons: certReasons(c) };
+  if (!c) return s;
+  return { status: worse(c.status, s.status), note: c.note + "\n" + s.note, evidence: [...c.evidence, ...s.evidence], reasons: [...s.reasons, ...certReasons(c)] };
 }
 
 function specCell(r) {
@@ -631,7 +633,9 @@ function suggestCell(r, id) {
   const cur = (items[id] || {}).status || "not-reviewed";
   const d = cur === "not-reviewed" ? draftFor(r) : null;
   if (!d) return "";
-  return `<div class="suggest"><span class="st ${STATUS[d.status].tone}">Draft: ${esc(STATUS[d.status].label)}</span> <button class="link" data-accept="${esc(id)}">Accept</button></div>`;
+  return `<div class="suggest"><span class="st ${STATUS[d.status].tone}">Draft: ${esc(STATUS[d.status].label)}</span> <button class="link" data-accept="${esc(id)}">Accept</button>${
+    (d.reasons || []).length ? `<ul class="why">${d.reasons.slice(0, 3).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""
+  }</div>`;
 }
 async function acceptDrafts(ids) {
   for (const id of ids) {
