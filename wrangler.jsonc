@@ -1,0 +1,38 @@
+// bid-check: presales bid qualification tool. Every request, static files included,
+// runs through src/worker.js first so the Cloudflare Access token is verified before
+// anything is served.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bid-check",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "build": { "command": "node scripts/vendor.mjs" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  // Served on workers.dev behind Cloudflare Access. Preview URLs stay off: they would
+  // expose branch builds on separate hostnames.
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bid-check",
+      "database_id": "a05c55d2-873a-4705-9126-84f44d6b8df8",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "vars": {
+    // From Zero Trust > Access > Applications > bid-check. Until both are set the
+    // Worker refuses every request (fails closed).
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // Who may sync the evidence library and confirm certificate details. Everyone else
+    // who passes Access can search and read.
+    "EDITORS": "ovreyes@vitrodc.com,rskho@vitrodc.com"
+  },
+  "observability": { "enabled": true }
+}
