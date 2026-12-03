@@ -140,7 +140,7 @@ export async function exportBid(bid, items, opts) {
         (r.bulletins || []).join(", "),
         r.standards.map((s) => opts.certStatus(s, opts.certs, opts.deadline).label).join("\n"),
         ...(sp && sp.sites.length
-          ? [sp.rows(r).map((row) => `${sp.rowItem(row)}: ${sp.sites.map((x) => `${x} ${(row.values[x] || "no value").replace(/\s*\n\s*/g, "; ")}`).join("; ")}`).join("\n")]
+          ? [sp.rows(r).map((row) => `${sp.rowItem(row)}: ${sp.sites.map((x) => `${x} ${sp.showValue(row.values[x]) || "no value"}`).join("; ")}`).join("\n")]
           : []),
         STATUS_LABEL[it.status || "not-reviewed"],
         it.note || "",

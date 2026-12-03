@@ -192,3 +192,6 @@ fieldset.sites { margin: 0 0 12px; }
 fieldset.sites legend { font-weight: 600; padding: 0 4px; }
 .check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
 .spec { margin-top: 4px; font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
+details.rules { margin-top: 8px; }
+details.rules summary { cursor: pointer; font-size: 13px; color: var(--cobalt); }
+details.rules ul { margin: 4px 0 8px; padding-left: 20px; }
