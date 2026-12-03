@@ -489,7 +489,9 @@ async function sync(sourceId, force, ocr) {
         pages: r.pages,
         body: r.text,
         cert: kind === "certificate" ? cert : null,
+        ...("siteSpecs" in r ? { siteSpecs: r.siteSpecs } : {}),
       });
+      if (r.siteSpecs) say(`  Site specifications: ${r.siteSpecs.sites.length} sites, ${r.siteSpecs.rows.length} rows (${r.siteSpecs.dropped} capacity or customer rows left out)`);
       batchChars += r.text.length;
       done++;
       setBar(done / Math.max(1, todo.length));

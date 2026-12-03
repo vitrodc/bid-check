@@ -9,6 +9,7 @@ import { extractPages, TEXT_EXT } from "/lib/extract.js";
 import {
   analyzePackage, guessRole, ROLE_LABEL, CATEGORIES, CATEGORY_BY_ID, slccCheck, deliveryCheck, parseDate, peso, OFF_THE_SHELF_DAYS,
 } from "/lib/analyze.js";
+import { matchRows, rowItem, specDraft, worse } from "/lib/specmatch.js";
 
 let ctx; // { api, $, esc, me }
 const $ = (s, el = document) => el.querySelector(s);
@@ -293,6 +294,7 @@ let bid = null; // the loaded bid
 let items = {}; // item id -> { status, note, evidence, updated_by, updated_at }
 let suggest = {}; // item id -> [library files]
 let certs = null;
+let specs; // newest site specifications grid; null when there is none, undefined while loading
 let filt = { scope: "dc", cat: "", status: "", q: "" };
 
 export const reqId = (i) => "r:" + i;
@@ -313,6 +315,10 @@ async function openBid(id) {
   filt = { scope: "dc", cat: "", status: "", q: "" };
   renderBid();
   loadCertsOnce().then(() => renderReqs());
+  loadSpecsOnce().then(() => {
+    renderSites();
+    renderReqs();
+  });
   loadSuggestions();
 }
 
@@ -324,6 +330,16 @@ async function loadCertsOnce() {
     certs = [];
   }
 }
+
+async function loadSpecsOnce() {
+  if (specs !== undefined) return;
+  try {
+    specs = (await ctx.api("/api/sitespecs")).results[0] || null;
+  } catch {
+    specs = null;
+  }
+}
+const specSource = () => `${specs.name}, sheet "${specs.sheet}"${specs.modified ? `, file dated ${new Date(specs.modified).toISOString().slice(0, 10)}` : ""}`;
 
 async function loadSuggestions() {
   const want = bid.analysis.requirements.map((r, i) => ({ key: reqId(i), terms: r.query })).filter((q) => q.terms && q.terms.length);
@@ -358,16 +374,41 @@ function renderBid() {
     <section class="step" aria-labelledby="s2"><p class="eyebrow">Step 2</p><h2 id="s2">Delivery lead time</h2><div id="bid-delivery"></div></section>
     <section class="step" aria-labelledby="s3"><p class="eyebrow">Step 3</p><h2 id="s3">Technical specifications</h2>
       <p class="small">Numbered clauses from the Terms of Reference or Section VII. Data center items are those on facility, space and DR (disaster recovery) seats, location, power, security, connectivity and certifications. Unclear items go to the pre-bid conference or a written query: mark them Clarify.</p>
-      <div class="filters" id="req-filters"></div><div id="bid-reqs"></div></section>
+      <div id="bid-sites"></div><div class="filters" id="req-filters"></div><div id="bid-reqs"></div></section>
     <section class="step" aria-labelledby="s4"><p class="eyebrow">Bid bulletins</p><h2 id="s4">Queries and answers</h2><div id="bid-bulletins"></div></section>
     <p class="source">Sources: ${esc(a.files.map((x) => `${x.name} (${ROLE_LABEL[x.role] || x.role}, ${x.pages} pages${x.ocrPages ? `, ${x.ocrPages} read by OCR` : ""})`).join("; "))}. Read automatically: check each figure against the page cited before relying on it. Created by ${esc(bid.created_by)}, ${esc(fmtDate(bid.created_at))}.</p>`;
   renderSummary();
   renderFacts();
   renderSlcc();
   renderDelivery();
+  renderSites();
   renderFilters();
   renderReqs();
   renderBulletins();
+}
+
+function renderSites() {
+  const el = $("#bid-sites");
+  if (!el) return;
+  if (specs === undefined) {
+    el.innerHTML = `<p class="meta">Loading site specifications...</p>`;
+    return;
+  }
+  if (!specs) {
+    el.innerHTML = `<p class="small"><span class="st none">No site specifications</span> Sync the presales Specifications folder in Sources so the specifications table can be read site by site.</p>`;
+    return;
+  }
+  const chosen = bid.sites || [];
+  const missing = chosen.filter((x) => !specs.sites.includes(x));
+  el.innerHTML = `<fieldset class="card sites"><legend>Sites to offer</legend>
+    <div class="row gap wrap">${specs.sites
+      .map((x) => `<label class="check-inline"><input type="checkbox" data-site="${esc(x)}" ${chosen.includes(x) ? "checked" : ""}> ${esc(x)}</label>`)
+      .join("")}</div>
+    <p class="small">${chosen.length ? `Each clause shows these sites' values and, where the clause states a figure, a draft answer. With more than one site, the draft follows the weakest.` : "Pick the sites to offer to see their values against each clause."}${
+      missing.length ? ` <span class="st warn">Not in the current table</span> ${esc(missing.join(", "))}.` : ""
+    }</p>
+    <p class="source">Source: ${esc(specSource())}. Capacity and customer rows are left out of the bid check and its export.</p>
+  </fieldset>`;
 }
 
 function counts() {
@@ -514,6 +555,28 @@ export function draftAnswer(r, certRows, deadline) {
   return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Check that the certificate's scope covers the proposed site.${auto}` };
 }
 
+/* The draft for a clause: the certificate register and the site specifications, the
+   worse status of the two, with both notes. */
+function draftFor(r) {
+  const c = certs ? draftAnswer(r, certs, deadlineDate()) : null;
+  let s = specs && r.dc ? specDraft(r.text, specs, bid.sites || [], specSource()) : null;
+  if (s) s = { ...s, evidence: [{ source: specs.source, path: specs.path, name: specs.name }] };
+  if (!c || !s) return c || s;
+  return { status: worse(c.status, s.status), note: c.note + "\n" + s.note, evidence: [...c.evidence, ...s.evidence] };
+}
+
+function specCell(r) {
+  if (!specs || !r.dc || !(bid.sites || []).length) return "";
+  return matchRows(r.text, specs, 4)
+    .map(
+      (row) =>
+        `<div class="spec"><span class="muted">${esc(rowItem(row))}:</span> ${bid.sites
+          .map((x) => `${esc(x)} <b>${esc((row.values[x] || "no value").replace(/\s*\n\s*/g, "; "))}</b>`)
+          .join(" · ")}</div>`,
+    )
+    .join("");
+}
+
 function visibleReqs() {
   const q = filt.q.trim().toLowerCase();
   return A()
@@ -546,23 +609,20 @@ function fileLink(e) {
 }
 
 function pendingDrafts() {
-  if (!certs) return [];
-  const dl = deadlineDate();
   return A()
-    .requirements.map((r, i) => ({ id: reqId(i), d: (items[reqId(i)] || {}).status && items[reqId(i)].status !== "not-reviewed" ? null : draftAnswer(r, certs, dl) }))
+    .requirements.map((r, i) => ({ id: reqId(i), d: (items[reqId(i)] || {}).status && items[reqId(i)].status !== "not-reviewed" ? null : draftFor(r) }))
     .filter((x) => x.d);
 }
-function suggestCell(r, id, dl) {
+function suggestCell(r, id) {
   const cur = (items[id] || {}).status || "not-reviewed";
-  const d = cur === "not-reviewed" && certs ? draftAnswer(r, certs, dl) : null;
+  const d = cur === "not-reviewed" ? draftFor(r) : null;
   if (!d) return "";
   return `<div class="suggest"><span class="st ${STATUS[d.status].tone}">Draft: ${esc(STATUS[d.status].label)}</span> <button class="link" data-accept="${esc(id)}">Accept</button></div>`;
 }
 async function acceptDrafts(ids) {
-  const dl = deadlineDate();
   for (const id of ids) {
     const r = A().requirements[Number(id.slice(2))];
-    const d = draftAnswer(r, certs, dl);
+    const d = draftFor(r);
     if (!d) continue;
     const cur = items[id] || {};
     const evidence = [...(cur.evidence || [])];
@@ -583,9 +643,9 @@ function renderReqs() {
   }
   const pend = pendingDrafts();
   el.innerHTML = `<p class="meta">${rows.length} shown. Data center items reviewed: ${c.reviewed} of ${c.total}.${
-    pend.length ? ` ${pend.length} draft answer${pend.length === 1 ? "" : "s"} from the certificate register. <button class="link" id="accept-all">Accept all drafts</button>` : ""
+    pend.length ? ` ${pend.length} draft answer${pend.length === 1 ? "" : "s"} from the certificate register and site specifications. <button class="link" id="accept-all">Accept all drafts</button>` : ""
   }</p>
-  <div class="table-wrap"><table class="data reqs"><thead><tr><th>Clause</th><th>Requirement</th><th>Bulletins and certificates</th><th>Evidence</th><th>Status</th></tr></thead><tbody>
+  <div class="table-wrap"><table class="data reqs"><thead><tr><th>Clause</th><th>Requirement</th><th>Bulletins, certificates and site values</th><th>Evidence</th><th>Status</th></tr></thead><tbody>
   ${rows
     .map(({ r, i }) => {
       const id = reqId(i);
@@ -596,9 +656,9 @@ function renderReqs() {
         <td class="nowrap">${esc(r.id)}</td>
         <td class="file req">${esc(r.text)}<div class="muted small">${esc(r.file)}, p. ${r.page}${r.ocr ? ", read by OCR" : ""}${r.categories.length ? " · " + esc(r.categories.map((k) => CATEGORY_BY_ID[k].label).join(", ")) : ""}</div>
           ${it.note ? `<div class="note">${esc(it.note)}</div>` : ""}</td>
-        <td class="file">${bul.join("<br>")}${cs.map((x) => `<div><span class="st ${x.tone}">${esc(x.label)}</span></div>`).join("")}</td>
+        <td class="file">${bul.join("<br>")}${cs.map((x) => `<div><span class="st ${x.tone}">${esc(x.label)}</span></div>`).join("")}${specCell(r)}</td>
         <td class="file">${evidenceCell(id)}</td>
-        <td>${statusSelect(id)}<br><button class="link" data-review="${esc(id)}">Note and evidence</button>${it.updated_by ? `<div class="muted small">${esc(it.updated_by)}</div>` : ""}${suggestCell(r, id, dl)}</td>
+        <td>${statusSelect(id)}<br><button class="link" data-review="${esc(id)}">Note and evidence</button>${it.updated_by ? `<div class="muted small">${esc(it.updated_by)}</div>` : ""}${suggestCell(r, id)}</td>
       </tr>`;
     })
     .join("")}</tbody></table></div>`;
@@ -766,7 +826,13 @@ async function onClick(e) {
     t.disabled = true;
     try {
       const { exportBid } = await import("/lib/export.js");
-      await exportBid(bid, items, { certs: certs || [], certStatus, deadline: deadlineDate(), fileLink });
+      await exportBid(bid, items, {
+        certs: certs || [],
+        certStatus,
+        deadline: deadlineDate(),
+        fileLink,
+        specs: specs ? { source: specSource(), sites: bid.sites || [], rows: (r) => (r.dc ? matchRows(r.text, specs, 4) : []), rowItem } : null,
+      });
     } catch (err) {
       alert("Export failed: " + err.message);
     } finally {
@@ -809,6 +875,20 @@ async function onChange(e) {
     } finally {
       t.disabled = false;
     }
+    return;
+  }
+  if (t.dataset.site !== undefined) {
+    const boxes = [...root().querySelectorAll("[data-site]")];
+    const sites = boxes.filter((x) => x.checked).map((x) => x.dataset.site);
+    boxes.forEach((x) => (x.disabled = true));
+    try {
+      await ctx.api("/api/bids/" + bid.id, { method: "PATCH", body: { sites } });
+      bid.sites = sites;
+    } catch (err) {
+      alert("Not saved: " + err.message);
+    }
+    renderSites();
+    renderReqs();
     return;
   }
   if (t.id === "f-scope" || t.id === "f-cat" || t.id === "f-status") {

@@ -186,3 +186,9 @@ dialog.wide { max-width: 1100px; }
 .doctext { font: 400 12px/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
 .doctext mark { background: var(--cobalt-10); color: var(--cobalt); font-weight: 700; }
 @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+
+/* site picker and site values (bid check, Step 3) */
+fieldset.sites { margin: 0 0 12px; }
+fieldset.sites legend { font-weight: 600; padding: 0 4px; }
+.check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.spec { margin-top: 4px; font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
