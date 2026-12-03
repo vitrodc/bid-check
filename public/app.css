@@ -196,3 +196,6 @@ details.rules { margin-top: 8px; }
 details.rules summary { cursor: pointer; font-size: 13px; color: var(--cobalt); }
 details.rules ul { margin: 4px 0 8px; padding-left: 20px; }
 .suggest ul.why { margin: 4px 0 0; padding-left: 16px; color: var(--ink-muted); overflow-wrap: anywhere; }
+label.ghost.button { display: inline-block; font: 600 14px/20px var(--font-sans); border-radius: var(--radius-sm); padding: 8px 14px; cursor: pointer; background: var(--white); color: var(--cobalt); border: 1px solid var(--cobalt-40); }
+label.ghost.button:focus-within { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+.check-inline .score { font: 400 12px/16px var(--font-mono, Consolas, monospace); color: var(--ink-muted); }

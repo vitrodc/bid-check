@@ -262,6 +262,9 @@ export function matchRows(text, grid, max = 6) {
   return out;
 }
 
+const BASIS_VALUE = /full load|\bdesign\b|\brated\b|nameplate/i;
+const BASIS_CLAUSE = /\b(?:IT|client|customer|actual|critical|equipment)\s+load\b|client rack|\bper rack\b/i;
+
 const RANK = { comply: 0, partial: 1, clarify: 2, "not-comply": 3 };
 export const worse = (a, b) => (RANK[a] >= RANK[b] ? a : b);
 
@@ -449,7 +452,11 @@ export function specDraft(text, grid, sites, source, opts = {}) {
         const value = row.values[site];
         if (!value) return { site, ok: null, value: "" };
         if (UNKNOWN.test(value)) return { site, ok: null, value };
-        return { site, value, ...c.check(value, need) };
+        const r = { site, value, ...c.check(value, need) };
+        // the table states a different basis (full load, design) from the clause's
+        // (client or IT load): a shortfall there is not a clear Not comply
+        if (r.ok === false && BASIS_VALUE.test(value) && BASIS_CLAUSE.test(text)) r.ok = "clarify";
+        return r;
       });
       if (results.some((r) => r.ok !== null)) checks.push({ label: topic.label, need: c.show(need), results });
     }
@@ -481,7 +488,7 @@ export function specDraft(text, grid, sites, source, opts = {}) {
     status === "comply"
       ? "Check the values against the sheet before submission."
       : status === "clarify"
-        ? "Offered as an option, at extra charge or as an equivalent rating; confirm before answering."
+        ? "Offered as an option, at extra charge, as an equivalent rating, or stated on a different basis (such as full load) from the clause; confirm before answering."
         : "Check the sheet; if correct, mark Not comply or propose another site.";
   // short reasons for the draft badge, problems first
   const order = (c) => (c.results.some((r) => r.ok === false) ? 0 : c.results.some((r) => r.ok === "clarify") ? 1 : 2);

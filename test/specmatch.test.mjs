@@ -98,3 +98,12 @@ test("capability rules", () => {
   assert.equal(showValue("0.99990000000000001"), "99.99%");
   assert.equal(showValue("n Email"), "Email");
 });
+
+test("a shortfall stated on a different basis drafts Clarify", async () => {
+  const g = await readSpecSheet(await sampleWorkbook());
+  // Beta: "10min. (full load)"; the clause asks for 15 minutes at the client's IT load
+  const d = specDraft("UPS with 15 minutes back-up for IT load (client rack).", g, ["VITRO Beta"]);
+  assert.equal(d.status, "clarify");
+  // same shortfall, clause without a load basis: Not comply
+  assert.equal(specDraft("UPS with at least 15 minutes back-up.", g, ["VITRO Beta"]).status, "not-comply");
+});
