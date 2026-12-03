@@ -9,6 +9,7 @@ import { extractPages, TEXT_EXT } from "/lib/extract.js";
 import {
   analyzePackage, isDc, guessRole, ROLE_LABEL, CATEGORIES, CATEGORY_BY_ID, slccCheck, deliveryCheck, parseDate, peso, OFF_THE_SHELF_DAYS,
 } from "/lib/analyze.js";
+import { restrictedFile } from "/lib/evidencepolicy.js";
 import { matchRows, rowItem, specDraft, worse, showValue, RULES, TOPICS } from "/lib/specmatch.js";
 
 let ctx; // { api, $, esc, me }
@@ -367,7 +368,7 @@ function renderBid() {
   root().innerHTML = `<div class="row between">
       <div><p class="eyebrow">Bid check</p><h1>${esc(bid.title)}</h1>
       <p class="small">${esc([f.entity && f.entity.value, f.refNo && f.refNo.value].filter(Boolean).join(" · "))}</p></div>
-      <div class="row gap"><button class="ghost" data-go="#bids">All bids</button><button class="ghost" id="bid-export">Export to Excel</button>${
+      <div class="row gap"><button class="ghost" data-go="#bids">All bids</button><button class="ghost" id="bid-export">Export to Excel</button><label class="ghost button" title="Load the Statement of Compliance the team completed">Import completed form<input type="file" id="bid-import" accept=".xlsx" hidden></label>${
         ctx.me.editor || bid.created_by === ctx.me.email ? `<button class="ghost danger" id="bid-delete">Delete</button>` : ""
       }</div>
     </div>
@@ -412,10 +413,11 @@ function renderSites() {
     return;
   }
   const chosen = bid.sites || [];
+  const scores = siteScores();
   const missing = chosen.filter((x) => !specs.sites.includes(x));
   el.innerHTML = `<fieldset class="card sites"><legend>Sites to offer</legend>
     <div class="row gap wrap">${specs.sites
-      .map((x) => `<label class="check-inline"><input type="checkbox" data-site="${esc(x)}" ${chosen.includes(x) ? "checked" : ""}> ${esc(x)}</label>`)
+      .map((x) => `<label class="check-inline"><input type="checkbox" data-site="${esc(x)}" ${chosen.includes(x) ? "checked" : ""}> ${esc(x)} <span class="score" title="Drafts if offered alone: Comply / Clarify / Not comply">${scores[x].comply} ✓ ${scores[x].clarify} ? ${scores[x]["not-comply"]} ✗</span></label>`)
       .join("")}</div>
     <p class="small">${chosen.length ? `Each clause shows these sites' values and, where the clause states a figure, a draft answer. With more than one site, the draft follows the weakest.` : "Pick the sites to offer to see their values against each clause."}${
       missing.length ? ` <span class="st warn">Not in the current table</span> ${esc(missing.join(", "))}.` : ""
@@ -576,9 +578,39 @@ function draftFor(r) {
   let s = specs && r.dc ? specDraft(r.text, specs, bid.sites || [], specSource(), { standards: r.standards, certs: certs || [] }) : null;
   if (s) s = { ...s, evidence: [{ source: specs.source, path: specs.path, name: specs.name }, ...s.files] };
   const certReasons = (d) => (d ? [d.note.replace(/^Draft from the certificate register:\s*/, "").split(/\.\s/)[0]] : []);
-  if (c && !s) return { ...c, reasons: certReasons(c) };
+  if (s) s.params = specParams(s);
+  if (c && !s) return { ...c, reasons: certReasons(c), params: certReasons(c) };
   if (!c) return s;
-  return { status: worse(c.status, s.status), note: c.note + "\n" + s.note, evidence: [...c.evidence, ...s.evidence], reasons: [...s.reasons, ...certReasons(c)] };
+  return {
+    status: worse(c.status, s.status),
+    note: c.note + "\n" + s.note,
+    evidence: [...c.evidence, ...s.evidence],
+    reasons: [...s.reasons, ...certReasons(c)],
+    params: [...s.params, ...certReasons(c)],
+  };
+}
+
+/* "Performance parameters offered" for the Statement of Compliance: the chosen sites'
+   values behind each check, as written in the table. */
+function specParams(d) {
+  const one = (bid.sites || []).length === 1;
+  return d.checks.map((c) => `${c.label}: ${c.results.map((r) => `${one ? "" : r.site + " "}${showValue(r.value) || r.have || "no value"}`).join("; ")}`);
+}
+
+/* How each site in the table would fare on this bid: draft counts over the data center
+   clauses, as if it were the only site offered. */
+function siteScores() {
+  const reqs = A().requirements.filter((r) => r.dc);
+  const out = {};
+  for (const site of specs.sites) {
+    const n = { comply: 0, clarify: 0, "not-comply": 0 };
+    for (const r of reqs) {
+      const d = specDraft(r.text, specs, [site], "", { standards: r.standards, certs: certs || [] });
+      if (d && d.status in n) n[d.status]++;
+    }
+    out[site] = n;
+  }
+  return out;
 }
 
 function specCell(r) {
@@ -749,7 +781,7 @@ async function searchEvidence() {
   if (!q) return renderEvidencePicker([]);
   try {
     const r = await ctx.api("/api/search?" + new URLSearchParams({ q }));
-    renderEvidencePicker(r.results.slice(0, 10));
+    renderEvidencePicker(r.results.filter((x) => !restrictedFile(x.path)).slice(0, 10));
   } catch (e) {
     $("#rv-error").textContent = e.message;
   }
@@ -766,6 +798,48 @@ async function saveReview(ev) {
   } catch (e) {
     $("#rv-error").textContent = e.message;
   }
+}
+
+/* Loads the Statement of Compliance the team completed in Excel and saves its answers,
+   after showing what will change. */
+async function importForm(file) {
+  let form;
+  try {
+    const { readForm } = await import("/lib/importform.js");
+    form = await readForm(await file.arrayBuffer());
+  } catch (err) {
+    return alert("Could not read the workbook: " + err.message);
+  }
+  if (!form) return alert(`No Statement of Compliance found in ${file.name}. The sheet needs a header row with "Item" and "Statement of Compliance".`);
+  const { matchForm, importNote } = await import("/lib/importform.js");
+  const { matched, unmatched } = matchForm(form, A().requirements);
+  const changes = matched
+    .map((m) => ({ ...m, note: importNote(m.row, file.name), cur: items[m.id] || {} }))
+    .filter((m) => m.row.status !== "not-reviewed" && (m.row.status !== (m.cur.status || "not-reviewed") || m.note !== (m.cur.note || "")));
+  const by = (st) => changes.filter((m) => m.row.status === st).length;
+  const blank = matched.filter((m) => m.row.status === "not-reviewed").length;
+  const msg = [
+    `${file.name}, sheet "${form.sheet}": ${form.rows.length} rows.`,
+    `${matched.length} matched to clauses of this bid${unmatched.length ? `; ${unmatched.length} not matched (${unmatched.slice(0, 5).map((x) => x.item).join(", ")}${unmatched.length > 5 ? ", ..." : ""})` : ""}.`,
+    `${changes.length} answers to save: ${by("comply")} Comply, ${by("not-comply")} Not comply, ${by("partial")} Partial, ${by("clarify")} Clarify, ${by("na")} N/A.`,
+    changes.some((m) => m.row.untouched) ? `${changes.filter((m) => m.row.untouched).length} of them are Bid Check drafts left as exported; they are saved as the team's answers.` : "",
+    blank ? `${blank} rows have no statement and are left as they are.` : "",
+    "Each answer is saved under your name with the statement, parameters and documents in its note. Continue?",
+  ].filter(Boolean).join("\n");
+  if (!changes.length) return alert(msg.replace(/Continue\?$/, "Nothing to save."));
+  if (!confirm(msg)) return;
+  let done = 0;
+  try {
+    for (const m of changes) {
+      await saveItem(m.id, { status: m.row.status, note: m.note, evidence: m.cur.evidence || [] });
+      done++;
+    }
+    alert(`Imported ${done} answers from ${file.name}.`);
+  } catch (err) {
+    alert(`Stopped after ${done} of ${changes.length} answers: ${err.message}. Import the file again to finish; saved answers are kept.`);
+  }
+  renderSummary();
+  renderReqs();
 }
 
 async function saveItem(id, patch) {
@@ -851,6 +925,7 @@ async function onClick(e) {
         deadline: deadlineDate(),
         fileLink,
         specs: specs ? { source: specSource(), sites: bid.sites || [], rows: (r) => (r.dc ? matchRows(r.text, specs, 4) : []), rowItem, showValue } : null,
+        draftFor,
       });
     } catch (err) {
       alert("Export failed: " + err.message);
@@ -908,6 +983,12 @@ async function onChange(e) {
     }
     renderSites();
     renderReqs();
+    return;
+  }
+  if (t.id === "bid-import") {
+    const file = t.files[0];
+    t.value = "";
+    if (file) await importForm(file);
     return;
   }
   if (t.id === "f-scope" || t.id === "f-cat" || t.id === "f-status") {

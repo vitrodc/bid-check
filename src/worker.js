@@ -21,6 +21,7 @@ import { SOURCES, fileUrl } from "./sources.js";
 import { ftsQuery, ftsAny } from "./search.js";
 import { restrictedRow } from "../public/lib/specsheet.js";
 import { ocrWorthy } from "../public/lib/ocrpolicy.js";
+import { restrictedFile } from "../public/lib/evidencepolicy.js";
 
 const KINDS = ["certificate", "plan", "specification", "document"];
 const TEXT_STATUS = ["ok", "ocr", "scanned", "name-only", "error"];
@@ -608,13 +609,14 @@ async function searchBatch(env, req) {
   const stmts = jobs.map((j) =>
     env.DB.prepare(
       `SELECT d.id, d.source, d.path, d.name, d.kind FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
-       WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts, 8.0, 3.0, 1.0) LIMIT 3`,
+       WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts, 8.0, 3.0, 1.0) LIMIT 10`,
     ).bind(j.fts),
   );
   const out = {};
   if (stmts.length) {
     const res = await env.DB.batch(stmts);
-    res.forEach((r, i) => (out[jobs[i].key] = withLinks(r.results)));
+    // budgets, projections, capacity and pricing files are never suggested as evidence
+    res.forEach((r, i) => (out[jobs[i].key] = withLinks(r.results.filter((x) => !restrictedFile(x.path)).slice(0, 3))));
   }
   return json({ results: out });
 }

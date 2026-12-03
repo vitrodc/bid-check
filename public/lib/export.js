@@ -14,7 +14,7 @@ const CHECK_LABEL = { pass: "Pass", fail: "Fail", incomplete: "Incomplete", "not
 const DECISION_LABEL = { open: "Open", bid: "Bid", "no-bid": "No bid" };
 const EFFECT_LABEL = { "no-change": "No change", clarifies: "Clarifies", unanswered: "Unanswered" };
 
-function loadExcel() {
+export function loadExcel() {
   if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
   return new Promise((resolve, reject) => {
     const s = document.createElement("script");
@@ -100,9 +100,9 @@ export async function exportBid(bid, items, opts) {
     ["SLCC candidate", [e.name, e.amount ? peso(e.amount) : "", e.completedOn ? "completed " + e.completedOn : ""].filter(Boolean).join(", "), e.by ? `Entered by ${e.by}` : ""],
     ["SLCC check", `${CHECK_LABEL[sl.status]}. ${sl.reasons.join(" ")}`, "Bid Check rule, from the Bid Data Sheet terms above"],
     ["Delivery check", `${CHECK_LABEL[dl.status]}. ${dl.reasons.join(" ")}${bid.delivery && bid.delivery.note ? " Note: " + bid.delivery.note : ""}`, bid.delivery && bid.delivery.by ? `Entered by ${bid.delivery.by}` : ""],
-    ["Data center requirements", `${dcIdx.length} found; ${dcIdx.length - count("not-reviewed")} reviewed`, "Compliance matrix sheet"],
-    ["Comply / Partial / Not comply", `${count("comply")} / ${count("partial")} / ${count("not-comply")}`, "Compliance matrix sheet"],
-    ["To clarify", String(count("clarify")), "Compliance matrix sheet"],
+    ["Data center requirements", `${dcIdx.length} found; ${dcIdx.length - count("not-reviewed")} reviewed`, "Statement of Compliance sheet"],
+    ["Comply / Partial / Not comply", `${count("comply")} / ${count("partial")} / ${count("not-comply")}`, "Statement of Compliance sheet"],
+    ["To clarify", String(count("clarify")), "Statement of Compliance sheet"],
     ["Bid bulletin items", String(a.bulletins.length), "Bulletins sheet"],
   );
   const sp = opts.specs;
@@ -110,47 +110,73 @@ export async function exportBid(bid, items, opts) {
   addRows(ws, sc, rows);
   sourceLine(ws, `Source: ${files}. Read automatically by VITRO Bid Check and reviewed by the presales team; check each figure against the page cited. Exported ${now}.`);
 
-  /* Compliance matrix */
-  const mc = [
-    { header: "Clause", width: 11, mono: true },
-    { header: "Requirement", width: 70 },
-    { header: "DC item", width: 8 },
-    { header: "Category", width: 22 },
-    { header: "Source", width: 22 },
-    { header: "Bulletin items", width: 12, mono: true },
-    { header: "Certificates", width: 30 },
-    ...(sp && sp.sites.length ? [{ header: "Site values", width: 44 }] : []),
-    { header: "Status", width: 13 },
-    { header: "Note", width: 40 },
-    { header: "Evidence", width: 40 },
-    { header: "Reviewed by", width: 26 },
+  /* Statement of Compliance: the bid's Section VII form (Item, Specification, Statement
+     of Compliance), prefilled from reviewed answers and, where none, from Bid Check's
+     drafts. Columns after the form are internal working notes. */
+  const FORM = 5;
+  const fc = [
+    { header: "Item", width: 11, mono: true },
+    { header: "Specification", width: 64 },
+    { header: "Statement of Compliance", width: 16 },
+    { header: "Performance parameters offered", width: 44 },
+    { header: "Supporting documents (cross-reference)", width: 36 },
+    { header: "Internal: Bid Check status", width: 15 },
+    { header: "Internal: answer source", width: 16 },
+    { header: "Internal: reasons and note", width: 56 },
+    { header: "Internal: reviewed by", width: 24 },
+    { header: "Internal: DC item", width: 9 },
+    { header: "Internal: Bid Check ID", width: 12, mono: true },
   ];
-  const wm = sheet(wb, "Compliance matrix", `Compliance matrix: ${bid.title}`, mc);
-  addRows(
+  const wm = sheet(wb, "Statement of Compliance", `Statement of Compliance: ${bid.title}`, fc);
+  wm.getCell("A2").value = "State Comply or Not Comply for each specification, with the performance parameters and a cross-reference to the supporting document. Columns F onward are internal: delete them before submission.";
+  wm.getCell("A2").font = { name: "Aptos", size: 9, italic: true, color: { argb: MUTED } };
+  for (let i = FORM + 1; i <= fc.length; i++) wm.getRow(3).getCell(i).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF5A5A6E" } };
+  const STATEMENT = { comply: "Comply", "not-comply": "Not Comply" };
+  const flags = [];
+  const formRows = reqs.map((r, i) => {
+    const it = items["r:" + i] || {};
+    const reviewed = it.status && it.status !== "not-reviewed";
+    const d = reviewed ? null : opts.draftFor ? opts.draftFor(r) : null;
+    const status = reviewed ? it.status : d ? d.status : "not-reviewed";
+    const evidence = reviewed ? it.evidence || [] : d ? d.evidence || [] : [];
+    const params = d ? d.params || [] : [];
+    const why = [...(d ? d.reasons || [] : []), it.note || ""].filter(Boolean).join("\n");
+    if (r.dc && (status === "not-comply" || status === "clarify")) flags.push([r.id, STATUS_LABEL[status], why.split("\n")[0] || r.text.slice(0, 120)]);
+    return [
+      r.id,
+      r.text,
+      STATEMENT[status] || "",
+      params.join("\n"),
+      [...new Set(evidence.map((x) => x.name || x.path))].join("\n"),
+      STATUS_LABEL[status],
+      reviewed ? "Reviewed" : d ? "Draft, not reviewed" : "To fill",
+      why,
+      reviewed ? it.updated_by || "" : "",
+      r.dc ? "Yes" : "No",
+      "r:" + i,
+    ];
+  });
+  addRows(wm, fc, formRows);
+  formRows.forEach((row, k) => {
+    const n = 4 + k;
+    wm.getCell(n, 3).dataValidation = { type: "list", allowBlank: true, formulae: ['"Comply,Not Comply"'] };
+    wm.getCell(n, 6).dataValidation = { type: "list", allowBlank: false, formulae: [`"${Object.values(STATUS_LABEL).join(",")}"`] };
+    const tone = { "Not comply": "FFFDE2E2", Clarify: "FFFFF4D6", Partial: "FFFFF4D6", Comply: "FFE3F4E8" }[row[5]];
+    if (tone) wm.getCell(n, 6).fill = { type: "pattern", pattern: "solid", fgColor: { argb: tone } };
+  });
+  wm.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3 + reqs.length, column: fc.length } };
+  sourceLine(
     wm,
-    mc,
-    reqs.map((r, i) => {
-      const it = items["r:" + i] || {};
-      return [
-        r.id,
-        r.text,
-        r.dc ? "Yes" : "No",
-        r.categories.map((k) => CATEGORY_BY_ID[k].label).join(", "),
-        at(r),
-        (r.bulletins || []).join(", "),
-        r.standards.map((s) => opts.certStatus(s, opts.certs, opts.deadline).label).join("\n"),
-        ...(sp && sp.sites.length
-          ? [sp.rows(r).map((row) => `${sp.rowItem(row)}: ${sp.sites.map((x) => `${x} ${sp.showValue(row.values[x]) || "no value"}`).join("; ")}`).join("\n")]
-          : []),
-        STATUS_LABEL[it.status || "not-reviewed"],
-        it.note || "",
-        (it.evidence || []).map((x) => x.name || x.path).join("\n"),
-        it.updated_by || "",
-      ];
-    }),
+    `Source: numbered clauses in ${files}. Drafts from the VITRO site specifications table${sp && sp.sites.length ? ` (${sp.source}, for ${sp.sites.join(", ")})` : ""} and the certificate register on ${now}; a draft is a suggestion until reviewed.`,
   );
-  wm.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3 + reqs.length, column: mc.length } };
-  sourceLine(wm, `Source: numbered clauses in ${files}. Certificates checked against the Bid Check certificate register on ${now}, valid to the bid deadline.${sp && sp.sites.length ? ` Site values from ${sp.source}, for ${sp.sites.join(", ")}.` : ""}`);
+
+  /* Flags for the quick check */
+  if (flags.length) {
+    ws.addRow([]);
+    const h = ws.addRow(["Flags: data center clauses drafted or marked Not comply or Clarify"]);
+    h.getCell(1).font = { name: "Aptos Display", size: 12, bold: true, color: { argb: COBALT } };
+    addRows(ws, sc, flags);
+  }
 
   /* Bulletins */
   const bc = [
