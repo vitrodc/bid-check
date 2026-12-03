@@ -301,16 +301,17 @@ async function loadSources() {
         </dl>
         ${me.editor
           ? `<div class="row">
-              <button class="primary" data-sync="${esc(s.id)}">Sync from my laptop</button>
+              <button class="primary" data-sync="${esc(s.id)}" ${(syncState[s.id] || {}).running ? "disabled" : ""}>${(syncState[s.id] || {}).running ? "Sync running..." : "Sync from my laptop"}</button>
               <label class="small"><input type="checkbox" data-ocr="${esc(s.id)}" checked> Read scanned files with OCR (first ${OCR_MAX_PAGES} pages, a few seconds a page)</label>
               <label class="small"><input type="checkbox" data-force="${esc(s.id)}"> Re-read every file</label>
             </div>
-            <div class="bar" hidden><span></span></div>
+            <div class="bar" ${(syncState[s.id] || {}).running ? "" : "hidden"}><span></span></div>
             <div class="progress" aria-live="polite"></div>`
           : `<p class="small">Only editors can sync this folder.</p>`}
       </article>`;
     })
     .join("");
+  for (const id of Object.keys(syncState)) paintSync(id);
 }
 
 const OCR_MAX_PAGES = 20;
@@ -371,24 +372,57 @@ async function pickFolder(sourceId) {
   return pickWithInput();
 }
 
-async function sync(sourceId, force, ocr) {
+/* Sync progress lives here, not in the card: the Sources card is redrawn whenever the
+   tab is opened, and the log and bar must survive that while a sync runs. */
+const syncState = {};
+function paintSync(sourceId) {
+  const st = syncState[sourceId];
   const card = document.querySelector(`.card[data-source="${sourceId}"]`);
+  if (!st || !card) return;
   const log = $(".progress", card);
+  if (log) {
+    log.textContent = st.log;
+    log.scrollTop = log.scrollHeight;
+  }
   const bar = $(".bar", card);
+  if (bar) {
+    bar.hidden = !st.running;
+    $("span", bar).style.width = Math.round(st.frac * 100) + "%";
+  }
   const btn = $("[data-sync]", card);
-  const say = (s) => { log.textContent += s + "\n"; log.scrollTop = log.scrollHeight; };
+  if (btn) {
+    btn.disabled = st.running;
+    btn.textContent = st.running ? "Sync running..." : "Sync from my laptop";
+  }
+}
+
+async function sync(sourceId, force, ocr) {
+  if (syncState[sourceId] && syncState[sourceId].running) return;
   const src = sources.find((s) => s.id === sourceId);
 
   const picked = await pickFolder(sourceId);
   if (!picked) return;
   if (picked.root !== src.folder && !confirm(`You picked "${picked.root}", but this source is "${src.folder}". Sync it anyway?`)) return;
 
-  btn.disabled = true;
-  log.textContent = "";
-  bar.hidden = false;
-  const setBar = (f) => ($("span", bar).style.width = Math.round(f * 100) + "%");
-  setBar(0);
+  const st = (syncState[sourceId] = { running: true, log: "", frac: 0 });
+  const say = (s) => {
+    st.log += s + "\n";
+    paintSync(sourceId);
+  };
+  const setBar = (f) => {
+    st.frac = f;
+    paintSync(sourceId);
+  };
+  paintSync(sourceId);
   window.onbeforeunload = () => "Sync in progress";
+  // While a Web Lock is held, Chrome and Edge do not freeze or discard the browser tab
+  // when it is in the background, so the sync keeps going in another browser tab.
+  let releaseLock = () => {};
+  if (navigator.locks) {
+    await new Promise((held) =>
+      navigator.locks.request("bidcheck-sync-" + sourceId, () => new Promise((release) => { releaseLock = release; held(); })),
+    ).catch(() => {});
+  }
   try {
     say(`Reading file list from "${picked.root}"...`);
     const entries = [];
@@ -470,12 +504,11 @@ async function sync(sourceId, force, ocr) {
   } catch (e) {
     say("Sync stopped: " + e.message + ". Run it again to continue; finished files are kept.");
   } finally {
-    window.onbeforeunload = null;
-    btn.disabled = false;
-    const keep = log.textContent;
+    window.onbeforeunload = Object.values(syncState).some((x) => x.running && x !== st) ? window.onbeforeunload : null;
+    st.running = false;
+    releaseLock();
     await loadSources();
-    const again = document.querySelector(`.card[data-source="${sourceId}"] .progress`);
-    if (again) again.textContent = keep;
+    paintSync(sourceId);
   }
 }
 
