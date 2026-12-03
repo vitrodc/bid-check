@@ -22,13 +22,18 @@
   </header>
 
   <nav class="tabs" role="tablist" aria-label="Sections">
-    <button role="tab" id="tab-library" aria-controls="library" aria-selected="true">Library</button>
+    <button role="tab" id="tab-bids" aria-controls="bids" aria-selected="true">Bid check</button>
+    <button role="tab" id="tab-library" aria-controls="library" aria-selected="false">Library</button>
     <button role="tab" id="tab-certs" aria-controls="certs" aria-selected="false">Certificates</button>
     <button role="tab" id="tab-sources" aria-controls="sources" aria-selected="false">Sources</button>
   </nav>
 
   <main>
-    <section id="library" role="tabpanel" aria-labelledby="tab-library">
+    <section id="bids" role="tabpanel" aria-labelledby="tab-bids">
+      <div id="bids-root"></div>
+    </section>
+
+    <section id="library" role="tabpanel" aria-labelledby="tab-library" hidden>
       <p class="eyebrow">Evidence library</p>
       <h1>Search VITRO plans, certificates and specifications</h1>
       <p class="lede">Every file in the presales folders, searchable by name and content. Results open the file in OneDrive.</p>
@@ -119,6 +124,34 @@
         <button value="cancel" formnovalidate class="ghost">Cancel</button>
         <button value="unconfirm" class="ghost" id="cert-unconfirm">Mark unconfirmed</button>
         <button value="confirm" class="primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="review-dialog" aria-labelledby="rv-title">
+    <form method="dialog" id="review-form">
+      <p class="eyebrow">Review requirement</p>
+      <h2 id="rv-title"></h2>
+      <p id="rv-text"></p>
+      <p class="small" id="rv-src"></p>
+      <fieldset class="statuses">
+        <legend>Status</legend>
+        <label><input type="radio" name="status" value="not-reviewed"> Not reviewed</label>
+        <label><input type="radio" name="status" value="comply"> Comply</label>
+        <label><input type="radio" name="status" value="partial"> Partial</label>
+        <label><input type="radio" name="status" value="not-comply"> Not comply</label>
+        <label><input type="radio" name="status" value="clarify"> Clarify (pre-bid or written query)</label>
+        <label><input type="radio" name="status" value="na"> N/A</label>
+      </fieldset>
+      <label class="field">Note <textarea name="note" rows="3" maxlength="4000" placeholder="How VITRO complies, what is missing, or the question to raise"></textarea></label>
+      <h3>Evidence</h3>
+      <ul class="evlist" id="rv-attached"></ul>
+      <div class="row gap"><label class="field grow">Find in the library <input id="rv-q" type="search"></label><button type="button" class="ghost" id="rv-search">Search</button></div>
+      <ul class="evlist" id="rv-found"></ul>
+      <p class="error" id="rv-error" role="alert"></p>
+      <div class="actions">
+        <button value="cancel" formnovalidate class="ghost">Cancel</button>
+        <button value="save" class="primary">Save</button>
       </div>
     </form>
   </dialog>
