@@ -20,6 +20,7 @@ import { verifyAccess, devIdentity } from "./access.js";
 import { SOURCES, fileUrl } from "./sources.js";
 import { ftsQuery, ftsAny } from "./search.js";
 import { restrictedRow } from "../public/lib/specsheet.js";
+import { ocrWorthy } from "../public/lib/ocrpolicy.js";
 
 const KINDS = ["certificate", "plan", "specification", "document"];
 const TEXT_STATUS = ["ok", "ocr", "scanned", "name-only", "error"];
@@ -208,7 +209,7 @@ async function manifest(env, me, sourceId, req) {
   const need = [];
   for (const [path, f] of incoming) {
     const k = known.get(path);
-    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned") || needsGrid(k)) need.push(path);
+    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned" && ocrWorthy(path)) || needsGrid(k)) need.push(path);
   }
   // files and folders the browser could not open this time keep their entries
   const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map(cleanPath).filter(Boolean));

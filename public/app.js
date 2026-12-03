@@ -3,6 +3,7 @@
    All data comes from this app's /api; identity comes from Cloudflare Access. */
 import { extract, extractPages, TEXT_EXT, MAX_FILE } from "/lib/extract.js";
 import { detectCertificate, classify } from "/lib/certs.js";
+import { ocrWorthy } from "/lib/ocrpolicy.js";
 import { initBids, showBids } from "/bids.js";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -302,7 +303,7 @@ async function loadSources() {
         ${me.editor
           ? `<div class="row">
               <button class="primary" data-sync="${esc(s.id)}" ${(syncState[s.id] || {}).running ? "disabled" : ""}>${(syncState[s.id] || {}).running ? "Sync running..." : "Sync from my laptop"}</button>
-              <label class="small"><input type="checkbox" data-ocr="${esc(s.id)}" checked> Read scanned files with OCR (first ${OCR_MAX_PAGES} pages, a few seconds a page)</label>
+              <label class="small"><input type="checkbox" data-ocr="${esc(s.id)}" checked> Read scanned certificates with OCR (first ${OCR_MAX_PAGES} pages, a few seconds a page). Scanned plans are listed by name.</label>
               <label class="small"><input type="checkbox" data-force="${esc(s.id)}"> Re-read every file</label>
             </div>
             <div class="bar" ${(syncState[s.id] || {}).running ? "" : "hidden"}><span></span></div>
@@ -451,7 +452,7 @@ async function sync(sourceId, force, ocr) {
     const need = new Set(manifest.need);
     const todo = entries.filter((e) => need.has(e.path));
 
-    let batch = [], batchChars = 0, done = 0, failed = 0, scanned = 0, ocrDone = 0;
+    let batch = [], batchChars = 0, done = 0, failed = 0, scanned = 0, ocrDone = 0, skippedOcr = 0;
     const flush = async () => {
       if (!batch.length) return;
       await api(`/api/sources/${sourceId}/docs`, { method: "POST", body: { docs: batch } });
@@ -463,7 +464,10 @@ async function sync(sourceId, force, ocr) {
       const readable = TEXT_EXT.includes(ext) && e.file.size <= MAX_FILE;
       if (readable) say(`[${done + 1} of ${todo.length}] Reading ${e.path}`);
       let r = await extract(e.file);
-      if (r.status === "scanned" && ocr) {
+      if (r.status === "scanned" && ocr && !ocrWorthy(e.path)) {
+        say(`  Scanned plan or document: listed by name, not read with OCR`);
+        skippedOcr++;
+      } else if (r.status === "scanned" && ocr) {
         say(`  Scanned: reading with OCR`);
         let timer;
         const p = await Promise.race([
@@ -502,7 +506,7 @@ async function sync(sourceId, force, ocr) {
       method: "POST",
       body: { rootName: picked.root, updated: done, removed: manifest.removed, failed: failed + bad.length },
     });
-    say(`Done. ${done} files processed: ${ocrDone} read by OCR, ${scanned} scanned and still searchable by name only, ${failed} could not be read.`);
+    say(`Done. ${done} files processed: ${ocrDone} read by OCR, ${scanned} scanned and listed by name only${skippedOcr ? ` (${skippedOcr} of them plans or other documents, not read with OCR)` : ""}, ${failed} could not be read.`);
   } catch (e) {
     say("Sync stopped: " + e.message + ". Run it again to continue; finished files are kept.");
   } finally {
