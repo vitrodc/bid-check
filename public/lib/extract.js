@@ -9,6 +9,18 @@ import { pageText } from "./pdftext.js";
 export const TEXT_EXT = ["pdf", "docx", "xlsx", "pptx", "txt", "csv", "md"];
 export const MAX_FILE = 80 * 1024 * 1024; // larger files are indexed by name only
 const MAX_PAGES = 400;
+// Time limits, so one file cannot stall a sync: OneDrive downloads a cloud-only file
+// when it is first read, and a stalled download would otherwise wait forever.
+const READ_TIMEOUT = 120_000; // getting the file's bytes from OneDrive
+const TEXT_TIMEOUT = 120_000; // reading a PDF's own text
+const OCR_PAGE_TIMEOUT = 60_000; // drawing and OCR of one page
+
+class Timeout extends Error {}
+function withTimeout(promise, ms, message) {
+  let t;
+  return Promise.race([promise, new Promise((_, reject) => (t = setTimeout(() => reject(new Timeout(message)), ms)))]).finally(() => clearTimeout(t));
+}
+const readBytes = (file) => withTimeout(file.arrayBuffer(), READ_TIMEOUT, "OneDrive did not deliver the file within 2 minutes");
 const MAX_CHARS = 400_000;
 
 let pdfjs;
@@ -81,9 +93,9 @@ export async function extract(file) {
   const ext = (file.name.split(".").pop() || "").toLowerCase();
   if (!TEXT_EXT.includes(ext) || file.size > MAX_FILE) return { text: "", pages: null, status: "name-only" };
   try {
-    const buf = await file.arrayBuffer();
+    const buf = await readBytes(file);
     let r;
-    if (ext === "pdf") r = await fromPdf(buf);
+    if (ext === "pdf") r = await withTimeout(fromPdf(buf), TEXT_TIMEOUT, "reading the PDF took longer than 2 minutes");
     else if (["docx", "xlsx", "pptx"].includes(ext)) r = await fromOffice(buf, ext);
     else r = { text: new TextDecoder().decode(buf), pages: null, status: "ok" };
     r.text = r.text.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").slice(0, MAX_CHARS);
@@ -97,22 +109,39 @@ export async function extract(file) {
 /* ---------- page by page, for the bid check ---------- */
 const MIN_PAGE_CHARS = 25;
 const OCR_SCALE = 2;
+// Large-format sheets (A1 drawings and the like) at double size make images too big
+// to OCR in reasonable time; cap the longest side.
+const OCR_MAX_PX = 3500;
 
 async function paintsImages(lib, page) {
-  const ops = await page.getOperatorList();
+  let ops;
+  try {
+    ops = await withTimeout(page.getOperatorList(), OCR_PAGE_TIMEOUT, "page too complex");
+  } catch {
+    return false; // a page too complex to inspect in a minute is a drawing, not a scan
+  }
   const img = new Set([lib.OPS.paintImageXObject, lib.OPS.paintInlineImageXObject, lib.OPS.paintImageMaskXObject, lib.OPS.paintImageXObjectRepeat].filter((x) => x !== undefined));
   return ops.fnArray.some((f) => img.has(f));
 }
 
 async function renderPage(page) {
-  const vp = page.getViewport({ scale: OCR_SCALE });
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(OCR_SCALE, OCR_MAX_PX / Math.max(base.width, base.height));
+  const vp = page.getViewport({ scale });
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(vp.width);
   canvas.height = Math.ceil(vp.height);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, canvas, viewport: vp }).promise;
+  const task = page.render({ canvasContext: ctx, canvas, viewport: vp });
+  try {
+    await withTimeout(task.promise, OCR_PAGE_TIMEOUT, "drawing the page took too long");
+  } catch (e) {
+    task.cancel();
+    canvas.width = canvas.height = 0;
+    throw e;
+  }
   return canvas;
 }
 
@@ -123,7 +152,7 @@ export async function extractPages(file, opts = {}) {
   const progress = opts.onProgress || (() => {});
   if (!TEXT_EXT.includes(ext) || file.size > MAX_FILE) return { pages: [], status: "name-only" };
   try {
-    const buf = await file.arrayBuffer();
+    const buf = await readBytes(file);
     if (ext !== "pdf") {
       const r = ["docx", "xlsx", "pptx"].includes(ext) ? await fromOffice(buf, ext) : { text: new TextDecoder().decode(buf) };
       const parts = r.text.split("\n\f\n");
@@ -137,7 +166,12 @@ export async function extractPages(file, opts = {}) {
     let ocrCount = 0;
     let ocrMod = null;
     let ocrError = null;
+    const until = opts.budgetMs ? Date.now() + opts.budgetMs : Infinity;
     for (let i = 1; i <= n; i++) {
+      if (Date.now() > until) {
+        ocrError = `stopped after ${Math.round(opts.budgetMs / 60000)} minutes, at page ${i} of ${n}`;
+        break;
+      }
       const page = await doc.getPage(i);
       const tc = await page.getTextContent();
       const pt = pageText(tc.items, page.view[2] - page.view[0]);
@@ -147,7 +181,14 @@ export async function extractPages(file, opts = {}) {
         try {
           ocrMod = ocrMod || (await import("./ocr.js"));
           const canvas = await renderPage(page);
-          const r = await ocrMod.ocrImage(canvas);
+          let r;
+          try {
+            r = await withTimeout(ocrMod.ocrImage(canvas), OCR_PAGE_TIMEOUT, "OCR of one page took longer than a minute");
+          } catch (e) {
+            if (e instanceof Timeout) await ocrMod.stopOcr(); // the next page starts a fresh OCR worker
+            canvas.width = canvas.height = 0;
+            throw e;
+          }
           canvas.width = canvas.height = 0;
           Object.assign(entry, { text: r.text, cols: null, ocr: true, confidence: r.confidence });
           ocrCount++;

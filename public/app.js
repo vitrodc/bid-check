@@ -427,11 +427,15 @@ async function sync(sourceId, force, ocr) {
     for (const e of todo) {
       const ext = (e.path.split(".").pop() || "").toLowerCase();
       const readable = TEXT_EXT.includes(ext) && e.file.size <= MAX_FILE;
-      if (readable) say(`Reading ${e.path}`);
+      if (readable) say(`[${done + 1} of ${todo.length}] Reading ${e.path}`);
       let r = await extract(e.file);
       if (r.status === "scanned" && ocr) {
         say(`  Scanned: reading with OCR`);
-        const p = await extractPages(e.file, { ocr: true, maxPages: OCR_MAX_PAGES });
+        let timer;
+        const p = await Promise.race([
+          extractPages(e.file, { ocr: true, maxPages: OCR_MAX_PAGES, budgetMs: 5 * 60_000 }),
+          new Promise((ok) => (timer = setTimeout(() => ok({ pages: [], error: "OCR stopped after 7 minutes" }), 7 * 60_000))),
+        ]).finally(() => clearTimeout(timer));
         const text = p.pages.map((x) => x.text).join("\n\f\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n");
         if (p.ocrPages && text.replace(/\s+/g, "").length > 40) {
           r = { text, pages: p.total || r.pages, status: "ocr" };
