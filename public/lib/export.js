@@ -105,6 +105,8 @@ export async function exportBid(bid, items, opts) {
     ["To clarify", String(count("clarify")), "Compliance matrix sheet"],
     ["Bid bulletin items", String(a.bulletins.length), "Bulletins sheet"],
   );
+  const sp = opts.specs;
+  if (sp && sp.sites.length) rows.push(["Sites offered", sp.sites.join(", "), sp.source]);
   addRows(ws, sc, rows);
   sourceLine(ws, `Source: ${files}. Read automatically by VITRO Bid Check and reviewed by the presales team; check each figure against the page cited. Exported ${now}.`);
 
@@ -117,6 +119,7 @@ export async function exportBid(bid, items, opts) {
     { header: "Source", width: 22 },
     { header: "Bulletin items", width: 12, mono: true },
     { header: "Certificates", width: 30 },
+    ...(sp && sp.sites.length ? [{ header: "Site values", width: 44 }] : []),
     { header: "Status", width: 13 },
     { header: "Note", width: 40 },
     { header: "Evidence", width: 40 },
@@ -136,6 +139,9 @@ export async function exportBid(bid, items, opts) {
         at(r),
         (r.bulletins || []).join(", "),
         r.standards.map((s) => opts.certStatus(s, opts.certs, opts.deadline).label).join("\n"),
+        ...(sp && sp.sites.length
+          ? [sp.rows(r).map((row) => `${sp.rowItem(row)}: ${sp.sites.map((x) => `${x} ${(row.values[x] || "no value").replace(/\s*\n\s*/g, "; ")}`).join("; ")}`).join("\n")]
+          : []),
         STATUS_LABEL[it.status || "not-reviewed"],
         it.note || "",
         (it.evidence || []).map((x) => x.name || x.path).join("\n"),
@@ -144,7 +150,7 @@ export async function exportBid(bid, items, opts) {
     }),
   );
   wm.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3 + reqs.length, column: mc.length } };
-  sourceLine(wm, `Source: numbered clauses in ${files}. Certificates checked against the Bid Check certificate register on ${now}, valid to the bid deadline.`);
+  sourceLine(wm, `Source: numbered clauses in ${files}. Certificates checked against the Bid Check certificate register on ${now}, valid to the bid deadline.${sp && sp.sites.length ? ` Site values from ${sp.source}, for ${sp.sites.join(", ")}.` : ""}`);
 
   /* Bulletins */
   const bc = [

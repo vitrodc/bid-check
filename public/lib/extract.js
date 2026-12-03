@@ -5,6 +5,7 @@
    extractPages() keeps the text page by page and reads scanned pages with OCR. */
 import { listEntries, readText } from "./zip.js";
 import { pageText } from "./pdftext.js";
+import { readSpecSheet } from "./specsheet.js";
 
 export const TEXT_EXT = ["pdf", "docx", "xlsx", "pptx", "txt", "csv", "md"];
 export const MAX_FILE = 80 * 1024 * 1024; // larger files are indexed by name only
@@ -88,7 +89,8 @@ async function fromOffice(buf, ext) {
 }
 const num = (s) => +(s.match(/(\d+)\.xml$/) || [0, 0])[1];
 
-/* file: a File. Returns { text, pages, status } where status is ok | scanned | name-only | error. */
+/* file: a File. Returns { text, pages, status, siteSpecs? } where status is ok | scanned | name-only | error.
+   siteSpecs is set for .xlsx files: the grid from specsheet.js, or null. */
 export async function extract(file) {
   const ext = (file.name.split(".").pop() || "").toLowerCase();
   if (!TEXT_EXT.includes(ext) || file.size > MAX_FILE) return { text: "", pages: null, status: "name-only" };
@@ -97,6 +99,14 @@ export async function extract(file) {
     let r;
     if (ext === "pdf") r = await withTimeout(fromPdf(buf), TEXT_TIMEOUT, "reading the PDF took longer than 2 minutes");
     else if (["docx", "xlsx", "pptx"].includes(ext)) r = await fromOffice(buf, ext);
+    // a workbook may be a site specifications table: keep its grid (null when it is not one)
+    if (ext === "xlsx") {
+      try {
+        r.siteSpecs = await readSpecSheet(buf);
+      } catch {
+        r.siteSpecs = null;
+      }
+    }
     else r = { text: new TextDecoder().decode(buf), pages: null, status: "ok" };
     r.text = r.text.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").slice(0, MAX_CHARS);
     if (r.status === "ok" && !r.text.trim()) r.status = ext === "pdf" ? "scanned" : "name-only";

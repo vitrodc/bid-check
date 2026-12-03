@@ -19,6 +19,7 @@
 import { verifyAccess, devIdentity } from "./access.js";
 import { SOURCES, fileUrl } from "./sources.js";
 import { ftsQuery, ftsAny } from "./search.js";
+import { restrictedRow } from "../public/lib/specsheet.js";
 
 const KINDS = ["certificate", "plan", "specification", "document"];
 const TEXT_STATUS = ["ok", "ocr", "scanned", "name-only", "error"];
@@ -26,6 +27,8 @@ const MAX_BODY = 400_000; // characters of extracted text kept per file
 const MAX_MANIFEST = 20_000;
 const MAX_DOCS_PER_CALL = 25;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_SPECS = 600_000; // characters of one stored site specifications grid
+const SPEC_EXT = ["xlsx"];
 
 const SECURITY = {
   "content-security-policy":
@@ -157,6 +160,38 @@ async function sourcesSummary(env) {
   });
 }
 
+/* A workbook read before site specifications were stored as a grid is read again once. */
+const needsGrid = (k) => SPEC_EXT.includes(k.ext) && k.text_status === "ok" && !k.specs;
+
+/* Checks a site specifications grid from the browser and returns it as JSON text, or
+   null for "checked, not a specifications table". Capacity and customer-base rows are
+   dropped here as well as in the browser. */
+function cleanSpecs(v) {
+  if (!v || typeof v !== "object" || !Array.isArray(v.sites) || !Array.isArray(v.rows)) return null;
+  const sites = [...new Set(v.sites.map((x) => str(x, 120).trim()).filter(Boolean))].slice(0, 40);
+  if (!sites.length) return null;
+  const rows = [];
+  for (const r of v.rows.slice(0, 1500)) {
+    if (!r || typeof r !== "object" || !Array.isArray(r.label)) continue;
+    const label = r.label.map((x) => str(x, 300)).filter(Boolean).slice(0, 6);
+    if (!label.length || restrictedRow(label)) continue;
+    const values = {};
+    for (const site of sites) {
+      const x = r.values && r.values[site];
+      if (typeof x === "string" && x.trim()) values[site] = str(x, 1000);
+    }
+    if (!Object.keys(values).length) continue;
+    rows.push({ label, benchmark: str(r.benchmark, 300), example: str(r.example, 200), values });
+  }
+  const out = { sheet: str(v.sheet, 120), sites, rows };
+  let t = JSON.stringify(out);
+  while (t.length > MAX_SPECS && out.rows.length) {
+    out.rows.length = Math.floor(out.rows.length * 0.9);
+    t = JSON.stringify(out);
+  }
+  return t;
+}
+
 async function manifest(env, me, sourceId, req) {
   const b = await readJson(req);
   if (!Array.isArray(b.files) || b.files.length > MAX_MANIFEST) throw new HttpError(400, "files must be a list of at most " + MAX_MANIFEST);
@@ -166,14 +201,14 @@ async function manifest(env, me, sourceId, req) {
     if (path) incoming.set(path, { size: int(f.size), modified: int(f.modified) });
   }
   const existing = (
-    await env.DB.prepare("SELECT id, path, size, modified, text_status FROM docs WHERE source = ?").bind(sourceId).all()
+    await env.DB.prepare("SELECT id, path, ext, size, modified, text_status, EXISTS (SELECT 1 FROM site_specs s WHERE s.doc_id = docs.id) AS specs FROM docs WHERE source = ?").bind(sourceId).all()
   ).results;
   const known = new Map(existing.map((r) => [r.path, r]));
 
   const need = [];
   for (const [path, f] of incoming) {
     const k = known.get(path);
-    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned")) need.push(path);
+    if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned") || needsGrid(k)) need.push(path);
   }
   // files and folders the browser could not open this time keep their entries
   const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map(cleanPath).filter(Boolean));
@@ -185,6 +220,7 @@ async function manifest(env, me, sourceId, req) {
     const stmts = [];
     for (const r of chunk) {
       stmts.push(env.DB.prepare("DELETE FROM certs WHERE doc_id = ?").bind(r.id));
+      stmts.push(env.DB.prepare("DELETE FROM site_specs WHERE doc_id = ?").bind(r.id));
       stmts.push(env.DB.prepare("DELETE FROM docs_fts WHERE rowid = ?").bind(r.id));
       stmts.push(env.DB.prepare("DELETE FROM docs WHERE id = ?").bind(r.id));
     }
@@ -245,6 +281,14 @@ async function ingest(env, me, sourceId, req) {
         env.DB.prepare(
           "DELETE FROM certs WHERE confirmed_at IS NULL AND doc_id = (SELECT id FROM docs WHERE source = ? AND path = ?)",
         ).bind(...key),
+      );
+    }
+    if ("siteSpecs" in d) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO site_specs (doc_id, data, read_at) SELECT id, ?, ? FROM docs WHERE source = ? AND path = ?
+           ON CONFLICT (doc_id) DO UPDATE SET data = excluded.data, read_at = excluded.read_at`,
+        ).bind(cleanSpecs(d.siteSpecs), now, ...key),
       );
     }
     n++;
@@ -408,6 +452,33 @@ function cleanSmallJson(v, max = 4000) {
   return t;
 }
 
+/* Site specifications grids, newest file first. */
+async function siteSpecs(env) {
+  const rows = (
+    await env.DB.prepare(
+      `SELECT s.doc_id, s.data, s.read_at, d.source, d.path, d.name, d.modified
+       FROM site_specs s JOIN docs d ON d.id = s.doc_id WHERE s.data IS NOT NULL ORDER BY d.modified DESC`,
+    ).all()
+  ).results;
+  return json({
+    results: rows.map((r) => {
+      const g = JSON.parse(r.data);
+      return {
+        doc_id: r.doc_id,
+        source: r.source,
+        path: r.path,
+        name: r.name,
+        modified: r.modified,
+        read_at: r.read_at,
+        url: fileUrl(r.source, r.path),
+        sheet: g.sheet,
+        sites: g.sites,
+        rows: g.rows.filter((x) => !restrictedRow(x.label)),
+      };
+    }),
+  });
+}
+
 async function listBids(env) {
   const rows = (
     await env.DB.prepare(
@@ -451,6 +522,7 @@ async function getBid(env, id) {
     analysis: JSON.parse(bid.analysis),
     slcc: bid.slcc ? JSON.parse(bid.slcc) : null,
     delivery: bid.delivery ? JSON.parse(bid.delivery) : null,
+    sites: bid.sites ? JSON.parse(bid.sites) : [],
     items: items.map((i) => ({ ...i, evidence: i.evidence ? JSON.parse(i.evidence) : [] })),
   });
 }
@@ -469,6 +541,11 @@ async function editBid(env, me, id, req) {
   }
   if ("slcc" in b) sets.push("slcc = ?"), binds.push(cleanSmallJson(b.slcc)), (detail.slcc = b.slcc);
   if ("delivery" in b) sets.push("delivery = ?"), binds.push(cleanSmallJson(b.delivery)), (detail.delivery = b.delivery);
+  if ("sites" in b) {
+    if (!Array.isArray(b.sites)) throw new HttpError(400, "sites must be a list");
+    const list = [...new Set(b.sites.map((x) => str(x, 120).trim()).filter(Boolean))].slice(0, 40);
+    sets.push("sites = ?"), binds.push(JSON.stringify(list)), (detail.sites = list);
+  }
   if ("decision" in b) {
     if (!DECISIONS.includes(b.decision)) throw new HttpError(400, "decision must be one of " + DECISIONS.join(", "));
     const note = str(b.decision_note, 2000).trim() || null;
@@ -557,6 +634,7 @@ async function api(req, env, me, url) {
   if (p === "/api/sources" && m === "GET") return json({ sources: await sourcesSummary(env) });
   if (p === "/api/search" && m === "GET") return search(env, url);
   if (p === "/api/certs" && m === "GET") return certs(env);
+  if (p === "/api/sitespecs" && m === "GET") return siteSpecs(env);
   let d = p.match(/^\/api\/docs\/(\d+)\/text$/);
   if (d && m === "GET") return docText(env, Number(d[1]));
   if (p === "/api/search/batch" && m === "POST") return searchBatch(env, req);
