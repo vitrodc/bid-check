@@ -181,3 +181,8 @@ dialog { max-width: 760px; }
 .drop p { margin: 0; }
 .drop.over { border-color: var(--cobalt); background: var(--cobalt-10); }
 .suggest { margin-top: 6px; font-size: 12px; line-height: 17px; }
+dialog.wide { max-width: 1100px; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.doctext { font: 400 12px/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
+.doctext mark { background: var(--cobalt-10); color: var(--cobalt); font-weight: 700; }
+@media (max-width: 860px) { .split { grid-template-columns: 1fr; } }

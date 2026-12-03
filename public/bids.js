@@ -482,14 +482,16 @@ export function certStatus(std, certRows, deadline) {
   const hits = certRows.filter((c) => c.standard && norm(c.standard).replace(/^isoiec/, "iso").replace(/^ansi/, "").includes(n));
   const file = (c) => ({ source: c.source, path: c.path, name: c.name });
   if (!hits.length) return { kind: "missing", tone: "bad", label: `${std}: not in the register` };
-  const confirmed = hits.filter((c) => c.confirmed_at);
+  // confirmed certificates first; clean automatic reads count too, labelled as such
+  const usable = hits.filter((c) => c.confirmed_at || c.auto).sort((a, b) => !!b.confirmed_at - !!a.confirmed_at);
   const ref = deadline || new Date();
-  const valid = confirmed.filter((c) => !c.expires || new Date(c.expires + "T23:59:59") >= ref);
+  const valid = usable.filter((c) => !c.expires || new Date(c.expires + "T23:59:59") >= ref);
+  const how = (c) => (c.confirmed_at ? "" : " (read automatically)");
   if (valid.length) {
-    const best = valid.sort((a, b) => (b.expires || "9999").localeCompare(a.expires || "9999"))[0];
-    return { kind: "valid", tone: "ok", label: `${std}: on file${best.expires ? ", valid to " + best.expires : ""}`, url: best.url, file: file(best) };
+    const best = valid.sort((a, b) => !!b.confirmed_at - !!a.confirmed_at || (b.expires || "9999").localeCompare(a.expires || "9999"))[0];
+    return { kind: "valid", auto: !best.confirmed_at, tone: "ok", label: `${std}: on file${how(best)}${best.expires ? ", valid to " + best.expires : ""}`, url: best.url, file: file(best) };
   }
-  if (confirmed.length) return { kind: "expired", tone: "bad", label: `${std}: on file, expires before the ${deadline ? "bid deadline" : "current date"}`, url: confirmed[0].url, file: file(confirmed[0]) };
+  if (usable.length) return { kind: "expired", tone: "bad", label: `${std}: on file${how(usable[0])}, expires before the ${deadline ? "bid deadline" : "current date"}`, url: usable[0].url, file: file(usable[0]) };
   const best = hits.sort((a, b) => (b.expires || "").localeCompare(a.expires || ""))[0];
   return { kind: "unconfirmed", tone: "warn", label: `${std}: on file, not yet confirmed`, url: best.url, file: file(best) };
 }
@@ -508,7 +510,8 @@ export function draftAnswer(r, certRows, deadline) {
     return { status: "not-comply", evidence, note: `Draft from the certificate register: ${labels}. Renewal is needed before the bid deadline.${eq}` };
   if (cs.some((x) => x.kind === "unconfirmed"))
     return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Confirm the certificate and its scope before submission.` };
-  return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Check that the certificate's scope covers the proposed site.` };
+  const auto = cs.some((x) => x.auto) ? " Read automatically from the certificate file: spot-check it before submission." : "";
+  return { status: "comply", evidence, note: `Draft from the certificate register: ${labels}. Check that the certificate's scope covers the proposed site.${auto}` };
 }
 
 function visibleReqs() {
