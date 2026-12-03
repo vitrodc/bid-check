@@ -175,7 +175,11 @@ async function manifest(env, me, sourceId, req) {
     const k = known.get(path);
     if (b.force || !k || k.size !== f.size || k.modified !== f.modified || k.text_status === "error" || (b.ocr && k.text_status === "scanned")) need.push(path);
   }
-  const gone = existing.filter((r) => !incoming.has(r.path));
+  // files and folders the browser could not open this time keep their entries
+  const keep = new Set((Array.isArray(b.keep) ? b.keep : []).map(cleanPath).filter(Boolean));
+  const keepFolders = (Array.isArray(b.keepFolders) ? b.keepFolders : []).map((p) => (p === "" ? "" : cleanPath(p))).filter((p) => p !== null && p !== undefined);
+  const kept = (path) => keep.has(path) || keepFolders.some((f) => f === "" || path.startsWith(f + "/"));
+  const gone = existing.filter((r) => !incoming.has(r.path) && !kept(r.path));
   for (let i = 0; i < gone.length; i += 30) {
     const chunk = gone.slice(i, i + 30);
     const stmts = [];

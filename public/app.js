@@ -316,12 +316,19 @@ async function loadSources() {
 const OCR_MAX_PAGES = 20;
 const SKIP = /(^|\/)(\.|~\$|desktop\.ini$|thumbs\.db$|\.ds_store$)/i;
 
-async function walk(dir, prefix, out) {
-  for await (const [name, h] of dir.entries()) {
-    const path = prefix ? prefix + "/" + name : name;
-    if (SKIP.test(path)) continue;
-    if (h.kind === "directory") await walk(h, path, out);
-    else out.push({ path, handle: h });
+/* One unreadable folder or file (a OneDrive cloud-only file that will not download,
+   a path too long for Windows, something moved mid-sync) is skipped and reported;
+   it does not stop the sync, and its existing library entry is kept. */
+async function walk(dir, prefix, out, bad) {
+  try {
+    for await (const [name, h] of dir.entries()) {
+      const path = prefix ? prefix + "/" + name : name;
+      if (SKIP.test(path)) continue;
+      if (h.kind === "directory") await walk(h, path, out, bad);
+      else out.push({ path, handle: h });
+    }
+  } catch (e) {
+    bad.push({ path: prefix, folder: true, error: e.message });
   }
 }
 
@@ -357,8 +364,9 @@ async function pickFolder(sourceId) {
       throw e;
     }
     const list = [];
-    await walk(dir, "", list);
-    return { root: dir.name, files: list };
+    const bad = [];
+    await walk(dir, "", list, bad);
+    return { root: dir.name, files: list, bad };
   }
   return pickWithInput();
 }
@@ -384,13 +392,26 @@ async function sync(sourceId, force, ocr) {
   try {
     say(`Reading file list from "${picked.root}"...`);
     const entries = [];
+    const bad = [...(picked.bad || [])];
     for (const f of picked.files) {
-      const file = f.file || (await f.handle.getFile());
-      entries.push({ path: f.path, file });
+      try {
+        entries.push({ path: f.path, file: f.file || (await f.handle.getFile()) });
+      } catch (e) {
+        bad.push({ path: f.path, error: e.message });
+      }
     }
+    for (const b of bad) say(`  Skipped ${b.folder ? "folder" : "file"} "${b.path || picked.root}": ${b.error}`);
+    if (bad.length)
+      say(`  ${bad.length} item${bad.length === 1 ? "" : "s"} could not be opened. In File Explorer, right-click and choose "Always keep on this device", check the path is not too long, then sync again.`);
     const manifest = await api(`/api/sources/${sourceId}/manifest`, {
       method: "POST",
-      body: { force, ocr, files: entries.map((e) => ({ path: e.path, size: e.file.size, modified: e.file.lastModified })) },
+      body: {
+        force,
+        ocr,
+        files: entries.map((e) => ({ path: e.path, size: e.file.size, modified: e.file.lastModified })),
+        keep: bad.filter((b) => !b.folder).map((b) => b.path).slice(0, 2000),
+        keepFolders: bad.filter((b) => b.folder).map((b) => b.path).slice(0, 200),
+      },
     });
     say(`${manifest.total} files found. ${manifest.need.length} new or changed. ${manifest.removed} removed from the library.`);
     const need = new Set(manifest.need);
@@ -439,7 +460,7 @@ async function sync(sourceId, force, ocr) {
     await flush();
     await api(`/api/sources/${sourceId}/complete`, {
       method: "POST",
-      body: { rootName: picked.root, updated: done, removed: manifest.removed, failed },
+      body: { rootName: picked.root, updated: done, removed: manifest.removed, failed: failed + bad.length },
     });
     say(`Done. ${done} files processed: ${ocrDone} read by OCR, ${scanned} scanned and still searchable by name only, ${failed} could not be read.`);
   } catch (e) {
