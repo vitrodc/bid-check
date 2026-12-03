@@ -1,0 +1,16 @@
+{
+  "name": "bid-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "dev": "npm run vendor && wrangler dev",
+    "test": "node --test test/*.test.mjs",
+    "migrate": "wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "pdfjs-dist": "6.5.438",
+    "wrangler": "4.162.0"
+  }
+}

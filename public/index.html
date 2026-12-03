@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VITRO Bid Check</title>
+  <link rel="icon" href="/img/vitro-wordmark.png">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <img class="mark mark-light" src="/img/vitro-wordmark.png" alt="VITRO Data Centers">
+      <img class="mark mark-dark" src="/img/vitro-wordmark-white.png" alt="VITRO Data Centers">
+      <div>
+        <p class="eyebrow">Presales</p>
+        <p class="app-name">Bid Check</p>
+      </div>
+    </div>
+    <div class="who" id="who"></div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-library" aria-controls="library" aria-selected="true">Library</button>
+    <button role="tab" id="tab-certs" aria-controls="certs" aria-selected="false">Certificates</button>
+    <button role="tab" id="tab-sources" aria-controls="sources" aria-selected="false">Sources</button>
+  </nav>
+
+  <main>
+    <section id="library" role="tabpanel" aria-labelledby="tab-library">
+      <p class="eyebrow">Evidence library</p>
+      <h1>Search VITRO plans, certificates and specifications</h1>
+      <p class="lede">Every file in the presales folders, searchable by name and content. Results open the file in OneDrive.</p>
+      <form class="search" id="search-form" role="search">
+        <label class="sr" for="q">Search</label>
+        <input id="q" type="search" placeholder="Try: TIA-942, ISO 27001, DR seats, Rated-3" autocomplete="off">
+        <label class="sr" for="f-source">Source</label>
+        <select id="f-source"><option value="">All sources</option></select>
+        <label class="sr" for="f-kind">Type</label>
+        <select id="f-kind">
+          <option value="">All types</option>
+          <option value="certificate">Certificates</option>
+          <option value="plan">Plans and drawings</option>
+          <option value="specification">Specifications</option>
+          <option value="document">Other documents</option>
+        </select>
+      </form>
+      <p class="meta" id="result-meta" aria-live="polite"></p>
+      <ol class="results" id="results"></ol>
+    </section>
+
+    <section id="certs" role="tabpanel" aria-labelledby="tab-certs" hidden>
+      <p class="eyebrow">Certificate register</p>
+      <h1>Certifications on file and when they expire</h1>
+      <p class="lede">Read automatically from certificate files in the library. A row counts only once an editor has checked it against the file and confirmed it.</p>
+      <div class="summary" id="cert-summary"></div>
+      <div class="table-wrap">
+        <table class="data" id="cert-table">
+          <thead>
+            <tr>
+              <th scope="col">Standard</th>
+              <th scope="col">Rating</th>
+              <th scope="col">Issuer</th>
+              <th scope="col">Certificate no.</th>
+              <th scope="col">Issued</th>
+              <th scope="col">Expires</th>
+              <th scope="col">Validity</th>
+              <th scope="col">Checked</th>
+              <th scope="col">File</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="source" id="cert-source"></p>
+    </section>
+
+    <section id="sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+      <p class="eyebrow">Sources</p>
+      <h1>Presales folders behind the library</h1>
+      <p class="lede">The library is built from two OneDrive folders shared by the presales team. An editor syncs them from a laptop where the folders are synced through OneDrive.</p>
+      <div class="cards" id="source-cards"></div>
+      <details class="help">
+        <summary>How to sync a shared folder</summary>
+        <ol>
+          <li>In OneDrive on the web, open <b>Shared</b>, find the folder, and choose <b>Add shortcut to My files</b>.</li>
+          <li>On your laptop the folder then appears under <b>OneDrive - VITRO Inc.</b> in File Explorer or Finder.</li>
+          <li>Here, choose <b>Sync from my laptop</b> and select that folder. Use Edge or Chrome.</li>
+          <li>Files that are online-only download as they are read, so the first sync takes longer. Later syncs read only new and changed files.</li>
+          <li>Only extracted text and file details are sent to Bid Check. The files themselves stay in OneDrive.</li>
+        </ol>
+      </details>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>VITRO Data Centers · A PLDT Group Company · Confidential</span>
+    <span id="build"></span>
+  </footer>
+
+  <dialog id="cert-dialog" aria-labelledby="cert-dialog-title">
+    <form method="dialog" id="cert-form">
+      <p class="eyebrow">Confirm certificate</p>
+      <h2 id="cert-dialog-title">Check each field against the file</h2>
+      <p class="small" id="cert-file"></p>
+      <div class="grid">
+        <label>Standard <input name="standard" maxlength="120"></label>
+        <label>Rating or level <input name="rating" maxlength="80" placeholder="e.g. Rated-3, Tier III"></label>
+        <label>Issuing body <input name="issuer" maxlength="120"></label>
+        <label>Certificate no. <input name="cert_no" maxlength="80"></label>
+        <label>Issued <input name="issued" type="date"></label>
+        <label>Expires <input name="expires" type="date"></label>
+        <label class="wide">Scope and notes <textarea name="scope_note" rows="3" maxlength="1000" placeholder="Site and scope covered, as written on the certificate"></textarea></label>
+      </div>
+      <p class="small" id="cert-detected"></p>
+      <p class="error" id="cert-error" role="alert"></p>
+      <div class="actions">
+        <button value="cancel" formnovalidate class="ghost">Cancel</button>
+        <button value="unconfirm" class="ghost" id="cert-unconfirm">Mark unconfirmed</button>
+        <button value="confirm" class="primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

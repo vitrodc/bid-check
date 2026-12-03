@@ -1,1 +1,53 @@
-# bid-check
+# VITRO Bid Check
+
+A presales tool for qualifying government bids. It is built in phases:
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0. Foundation | Worker deployed from this repo, behind Cloudflare Access, with the Access token verified in code | Built |
+| 1. Evidence library | Index of the presales OneDrive folders, full-text search, certificate register with expiry tracking | Built |
+| 2. Bid check | Read a TOR (Terms of Reference) package, reconcile bid bulletins, match requirements to evidence, export a compliance matrix | Pending AI approval |
+| 3. Hardening | Bid history, reviewer sign-off, Microsoft Graph sync | Later |
+
+## How it works
+
+- **Access.** Cloudflare Access signs people in. `src/access.js` then checks the Access token on every request (signature, issuer, audience tag, lifetime) before anything is served, static files included. Without `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set, the Worker refuses every request.
+- **Roles.** Everyone who passes Access can search the library and read the certificate register. Only the emails in `EDITORS` (in `wrangler.jsonc`) can sync folders and confirm certificates.
+- **Sync.** An editor opens the Sources tab on a laptop where the presales folders are synced by OneDrive, and picks the folder. The browser reads the files, extracts their text (PDF, Word, Excel, PowerPoint, text) and sends only the text and file details to the Worker. The files stay in OneDrive; search results link back to them. Later syncs read only new and changed files and drop deleted ones.
+- **Scanned PDFs** have no text layer. They are marked "Scanned, need OCR" and are searchable by name only until Phase 2 adds OCR (optical character recognition).
+- **Certificates.** Files that look like certificates are read for standard, rating, issuer, certificate number, issue and expiry dates. These are detections, shown as "Detected, unconfirmed" until an editor checks them against the file. Dates that can be read two ways (05/06/2027) are left blank and listed for the editor.
+- **Storage.** Cloudflare D1 database `bid-check` (tables in `migrations/0001_init.sql`): files, a full-text index, the certificate register, and an audit log of syncs and confirmations.
+
+## Deploying
+
+The D1 database exists and its tables are created. Remaining one-time steps in the Cloudflare dashboard:
+
+1. **Access application.** Workers & Pages > bid-check > Settings > Domains & Routes > `workers.dev` > Enable Cloudflare Access. Then Manage Cloudflare Access and limit the policy to the presales team's emails.
+2. **Access values.** In Zero Trust > Access > Applications > (the bid-check application), copy the Application Audience (AUD) tag. Put it and your team domain (`<team>.cloudflareaccess.com`) into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` in `wrangler.jsonc`, or set them as variables on the Worker.
+3. **Deploy from GitHub.** Workers & Pages > bid-check > Settings > Build > Connect to `vitrodc/bid-check`, production branch `main`. The default deploy command `npx wrangler deploy` is enough; the build step in `wrangler.jsonc` copies pdf.js into `public/vendor`. When a later change adds a migration, set the deploy command to `npm run deploy`, which applies migrations first.
+
+Preview URLs are off in `wrangler.jsonc`, so branch builds are not reachable on their own hostnames.
+
+## Developing
+
+```bash
+npm install
+```
+
+```bash
+npm test
+```
+
+```bash
+npx wrangler d1 migrations apply DB --local
+```
+
+```bash
+echo "DEV_USER_EMAIL=you@vitrodc.com" > .dev.vars && npm run dev
+```
+
+`DEV_USER_EMAIL` stands in for Access only on `localhost`, so it cannot open the deployed app.
+
+## Sources
+
+The two folders are listed in `src/sources.js`. They currently live in a personal OneDrive; if they move to a SharePoint team site, update the `web` addresses there.
