@@ -11,3 +11,9 @@ test("neutralises FTS syntax", () => {
   assert.equal(ftsQuery("   "), "");
   assert.equal(ftsQuery("**"), "");
 });
+import { ftsAny } from "../src/search.js";
+test("ftsAny ORs quoted phrases and drops syntax", () => {
+  assert.equal(ftsAny(["TIA 942", "co-location", 'x" OR y']), '"TIA 942" OR "co location" OR "x OR y"');
+  assert.equal(ftsAny([]), "");
+  assert.equal(ftsAny("nope"), "");
+});

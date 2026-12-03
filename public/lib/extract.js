@@ -1,9 +1,10 @@
 /* Text extraction in the browser, so file contents stay on the editor's laptop and
    only the extracted text is sent to the Worker. PDFs use pdf.js (served from this
    app's own origin); Office files are read with the small ZIP reader. A PDF with
-   almost no text per page is marked "scanned": it needs OCR, which comes with the
-   bid-check phase. */
+   almost no text per page is marked "scanned" in the library. For a bid package,
+   extractPages() keeps the text page by page and reads scanned pages with OCR. */
 import { listEntries, readText } from "./zip.js";
+import { pageText } from "./pdftext.js";
 
 export const TEXT_EXT = ["pdf", "docx", "xlsx", "pptx", "txt", "csv", "md"];
 export const MAX_FILE = 80 * 1024 * 1024; // larger files are indexed by name only
@@ -90,5 +91,78 @@ export async function extract(file) {
     return r;
   } catch (e) {
     return { text: "", pages: null, status: "error", error: String(e && e.message || e).slice(0, 200) };
+  }
+}
+
+/* ---------- page by page, for the bid check ---------- */
+const MIN_PAGE_CHARS = 25;
+const OCR_SCALE = 2;
+
+async function paintsImages(lib, page) {
+  const ops = await page.getOperatorList();
+  const img = new Set([lib.OPS.paintImageXObject, lib.OPS.paintInlineImageXObject, lib.OPS.paintImageMaskXObject, lib.OPS.paintImageXObjectRepeat].filter((x) => x !== undefined));
+  return ops.fnArray.some((f) => img.has(f));
+}
+
+async function renderPage(page) {
+  const vp = page.getViewport({ scale: OCR_SCALE });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(vp.width);
+  canvas.height = Math.ceil(vp.height);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, canvas, viewport: vp }).promise;
+  return canvas;
+}
+
+/* file: a File. opts.ocr: true to OCR scanned pages. opts.onProgress({ page, pages, ocr }).
+   Returns { pages: [{ n, text, cols, ocr, confidence }], status, error? }. */
+export async function extractPages(file, opts = {}) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const progress = opts.onProgress || (() => {});
+  if (!TEXT_EXT.includes(ext) || file.size > MAX_FILE) return { pages: [], status: "name-only" };
+  try {
+    const buf = await file.arrayBuffer();
+    if (ext !== "pdf") {
+      const r = ["docx", "xlsx", "pptx"].includes(ext) ? await fromOffice(buf, ext) : { text: new TextDecoder().decode(buf) };
+      const parts = r.text.split("\n\f\n");
+      return { pages: parts.map((t, i) => ({ n: i + 1, text: t, cols: null, ocr: false })), status: "ok" };
+    }
+    const lib = await pdf();
+    const task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, disableFontFace: true, useSystemFonts: false });
+    const doc = await task.promise;
+    const n = Math.min(doc.numPages, MAX_PAGES);
+    const pages = [];
+    let ocrCount = 0;
+    let ocrMod = null;
+    let ocrError = null;
+    for (let i = 1; i <= n; i++) {
+      const page = await doc.getPage(i);
+      const tc = await page.getTextContent();
+      const pt = pageText(tc.items, page.view[2] - page.view[0]);
+      const entry = { n: i, text: pt.text, cols: pt.cols, ocr: false };
+      if (opts.ocr && pt.text.replace(/\s+/g, "").length < MIN_PAGE_CHARS && (await paintsImages(lib, page))) {
+        progress({ page: i, pages: n, ocr: true });
+        try {
+          ocrMod = ocrMod || (await import("./ocr.js"));
+          const canvas = await renderPage(page);
+          const r = await ocrMod.ocrImage(canvas);
+          canvas.width = canvas.height = 0;
+          Object.assign(entry, { text: r.text, cols: null, ocr: true, confidence: r.confidence });
+          ocrCount++;
+        } catch (e) {
+          // keep going: the page stays without text and the file reports the failure
+          ocrError = String((e && e.message) || e).slice(0, 200);
+        }
+      } else progress({ page: i, pages: n, ocr: false });
+      pages.push(entry);
+      page.cleanup();
+    }
+    await task.destroy();
+    const empty = pages.filter((p) => p.text.replace(/\s+/g, "").length < MIN_PAGE_CHARS).length;
+    return { pages, total: doc.numPages, ocrPages: ocrCount, status: empty === pages.length ? "scanned" : "ok", error: ocrError ? "OCR failed on some pages: " + ocrError : undefined };
+  } catch (e) {
+    return { pages: [], status: "error", error: String((e && e.message) || e).slice(0, 200) };
   }
 }

@@ -9,11 +9,16 @@
      laptop except as extracted text; the files themselves stay in OneDrive and the
      app links back to them.
    - Everyone with Access can search the library (/api/search) and read the
-     certificate register (/api/certs). Editors confirm certificate details. */
+     certificate register (/api/certs). Editors confirm certificate details.
+
+   Phase 2: bid checks. The browser reads a TOR package (with OCR for scanned pages),
+   runs the rule-based analysis in public/lib/analyze.js and saves the result here
+   (/api/bids). Anyone signed in can review items and record the decision; the
+   creator or an editor can delete a bid. Every change is in the audit log. */
 
 import { verifyAccess, devIdentity } from "./access.js";
 import { SOURCES, fileUrl } from "./sources.js";
-import { ftsQuery } from "./search.js";
+import { ftsQuery, ftsAny } from "./search.js";
 
 const KINDS = ["certificate", "plan", "specification", "document"];
 const TEXT_STATUS = ["ok", "scanned", "name-only", "error"];
@@ -24,7 +29,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const SECURITY = {
   "content-security-policy":
-    "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; " +
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; " +
     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "same-origin",
@@ -343,6 +348,160 @@ async function editCert(env, me, docId, req) {
   return json({ ok: true });
 }
 
+/* ---------- bids ---------- */
+
+const ITEM_STATUS = ["not-reviewed", "comply", "partial", "not-comply", "na", "clarify"];
+const DECISIONS = ["open", "bid", "no-bid"];
+const MAX_ANALYSIS = 1_800_000; // characters; D1 rows are limited to 2 MB
+
+function cleanEvidence(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .slice(0, 10)
+    .map((e) => ({ source: SOURCES[e && e.source] ? e.source : null, path: cleanPath(e && e.path), name: str(e && e.name, 200) }))
+    .filter((e) => e.source && e.path);
+}
+
+function cleanSmallJson(v, max = 4000) {
+  if (v == null) return null;
+  const t = JSON.stringify(v);
+  if (t.length > max) throw new HttpError(413, "entry too large");
+  return t;
+}
+
+async function listBids(env) {
+  const rows = (
+    await env.DB.prepare(
+      `SELECT b.id, b.title, b.entity, b.ref_no, b.abc, b.deadline, b.decision, b.created_by, b.created_at, b.updated_by, b.updated_at,
+              (SELECT COUNT(*) FROM bid_items i WHERE i.bid_id = b.id AND i.status <> 'not-reviewed') AS reviewed,
+              (SELECT COUNT(*) FROM bid_items i WHERE i.bid_id = b.id AND i.status IN ('not-comply', 'clarify')) AS flagged
+       FROM bids b ORDER BY b.created_at DESC LIMIT 200`,
+    ).all()
+  ).results;
+  return json({ results: rows });
+}
+
+async function createBid(env, me, req) {
+  const b = await readJson(req, MAX_ANALYSIS + 50_000);
+  const a = b.analysis;
+  if (!a || typeof a !== "object" || !Array.isArray(a.requirements) || !Array.isArray(a.bulletins) || typeof a.facts !== "object")
+    throw new HttpError(400, "analysis missing");
+  const analysis = JSON.stringify(a);
+  if (analysis.length > MAX_ANALYSIS) throw new HttpError(413, "analysis too large");
+  const f = a.facts || {};
+  const fact = (k, max = 300) => str(f[k] && f[k].value, max) || null;
+  const title = str(b.title, 200).trim() || fact("title", 200) || "Untitled bid";
+  const abc = Number.isFinite(f.abc && f.abc.value) ? f.abc.value : null;
+  const now = Date.now();
+  const r = await env.DB.prepare(
+    `INSERT INTO bids (title, entity, ref_no, abc, deadline, analysis, created_by, created_at, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(title, fact("entity"), fact("refNo", 120), abc, fact("deadline", 200), analysis, me, now, me, now)
+    .first();
+  await audit(env, me, "bid-create", { id: r.id, title, files: (a.files || []).map((x) => str(x && x.name, 200)) });
+  return json({ id: r.id }, 201);
+}
+
+async function getBid(env, id) {
+  const bid = await env.DB.prepare("SELECT * FROM bids WHERE id = ?").bind(id).first();
+  if (!bid) throw new HttpError(404, "no such bid");
+  const items = (await env.DB.prepare("SELECT item, status, note, evidence, updated_by, updated_at FROM bid_items WHERE bid_id = ?").bind(id).all()).results;
+  return json({
+    ...bid,
+    analysis: JSON.parse(bid.analysis),
+    slcc: bid.slcc ? JSON.parse(bid.slcc) : null,
+    delivery: bid.delivery ? JSON.parse(bid.delivery) : null,
+    items: items.map((i) => ({ ...i, evidence: i.evidence ? JSON.parse(i.evidence) : [] })),
+  });
+}
+
+async function editBid(env, me, id, req) {
+  const b = await readJson(req, 20_000);
+  const bid = await env.DB.prepare("SELECT id FROM bids WHERE id = ?").bind(id).first();
+  if (!bid) throw new HttpError(404, "no such bid");
+  const sets = [];
+  const binds = [];
+  const detail = { id };
+  if ("title" in b) {
+    const t = str(b.title, 200).trim();
+    if (!t) throw new HttpError(400, "title required");
+    sets.push("title = ?"), binds.push(t), (detail.title = t);
+  }
+  if ("slcc" in b) sets.push("slcc = ?"), binds.push(cleanSmallJson(b.slcc)), (detail.slcc = b.slcc);
+  if ("delivery" in b) sets.push("delivery = ?"), binds.push(cleanSmallJson(b.delivery)), (detail.delivery = b.delivery);
+  if ("decision" in b) {
+    if (!DECISIONS.includes(b.decision)) throw new HttpError(400, "decision must be one of " + DECISIONS.join(", "));
+    const note = str(b.decision_note, 2000).trim() || null;
+    sets.push("decision = ?, decision_note = ?, decision_by = ?, decision_at = ?");
+    binds.push(b.decision, note, me, Date.now());
+    Object.assign(detail, { decision: b.decision, note });
+  }
+  if (!sets.length) throw new HttpError(400, "nothing to change");
+  sets.push("updated_by = ?, updated_at = ?");
+  binds.push(me, Date.now());
+  await env.DB.prepare(`UPDATE bids SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id).run();
+  await audit(env, me, "bid-edit", detail);
+  return json({ ok: true });
+}
+
+async function putItem(env, me, id, item, req) {
+  const b = await readJson(req, 20_000);
+  if (!/^[rb]:[\w.:#-]{1,120}$/.test(item)) throw new HttpError(400, "bad item id");
+  if (!ITEM_STATUS.includes(b.status)) throw new HttpError(400, "status must be one of " + ITEM_STATUS.join(", "));
+  const bid = await env.DB.prepare("SELECT id FROM bids WHERE id = ?").bind(id).first();
+  if (!bid) throw new HttpError(404, "no such bid");
+  const note = str(b.note, 4000).trim() || null;
+  const evidence = cleanEvidence(b.evidence);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO bid_items (bid_id, item, status, note, evidence, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (bid_id, item) DO UPDATE SET status = excluded.status, note = excluded.note, evidence = excluded.evidence,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    ).bind(id, item, b.status, note, JSON.stringify(evidence), me, now),
+    env.DB.prepare("UPDATE bids SET updated_by = ?, updated_at = ? WHERE id = ?").bind(me, now, id),
+  ]);
+  await audit(env, me, "bid-item", { id, item, status: b.status, note, evidence: evidence.length });
+  return json({ ok: true, updated_by: me, updated_at: now, evidence });
+}
+
+async function deleteBid(env, me, editor, id) {
+  const bid = await env.DB.prepare("SELECT id, title, created_by FROM bids WHERE id = ?").bind(id).first();
+  if (!bid) throw new HttpError(404, "no such bid");
+  if (!editor && bid.created_by !== me) throw new HttpError(403, "only the person who created this bid or an editor can delete it");
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM bid_items WHERE bid_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM bids WHERE id = ?").bind(id),
+  ]);
+  await audit(env, me, "bid-delete", { id, title: bid.title });
+  return json({ ok: true });
+}
+
+/* Evidence suggestions: the top files in the library for each requirement's terms. */
+async function searchBatch(env, req) {
+  const b = await readJson(req, 200_000);
+  if (!Array.isArray(b.queries) || b.queries.length > 100) throw new HttpError(400, "queries must be a list of at most 100");
+  const jobs = [];
+  for (const q of b.queries) {
+    const fts = ftsAny(q && q.terms);
+    if (!fts) continue;
+    jobs.push({ key: str(q.key, 140), fts });
+  }
+  const stmts = jobs.map((j) =>
+    env.DB.prepare(
+      `SELECT d.id, d.source, d.path, d.name, d.kind FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
+       WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts, 8.0, 3.0, 1.0) LIMIT 3`,
+    ).bind(j.fts),
+  );
+  const out = {};
+  if (stmts.length) {
+    const res = await env.DB.batch(stmts);
+    res.forEach((r, i) => (out[jobs[i].key] = withLinks(r.results)));
+  }
+  return json({ results: out });
+}
+
 /* ---------- router ---------- */
 
 async function api(req, env, me, url) {
@@ -359,6 +518,9 @@ async function api(req, env, me, url) {
   if (p === "/api/sources" && m === "GET") return json({ sources: await sourcesSummary(env) });
   if (p === "/api/search" && m === "GET") return search(env, url);
   if (p === "/api/certs" && m === "GET") return certs(env);
+  if (p === "/api/search/batch" && m === "POST") return searchBatch(env, req);
+  if (p === "/api/bids" && m === "GET") return listBids(env);
+  if (p === "/api/bids" && m === "POST") return createBid(env, me, req);
 
   let s = p.match(/^\/api\/sources\/([a-z-]+)\/(manifest|docs|complete)$/);
   if (s && m === "POST") {
@@ -373,6 +535,15 @@ async function api(req, env, me, url) {
     if (!editor) throw new HttpError(403, "only editors can confirm certificates");
     return editCert(env, me, Number(s[1]), req);
   }
+  s = p.match(/^\/api\/bids\/(\d+)$/);
+  if (s) {
+    const id = Number(s[1]);
+    if (m === "GET") return getBid(env, id);
+    if (m === "PATCH") return editBid(env, me, id, req);
+    if (m === "DELETE") return deleteBid(env, me, editor, id);
+  }
+  s = p.match(/^\/api\/bids\/(\d+)\/items\/([^/]+)$/);
+  if (s && m === "PUT") return putItem(env, me, Number(s[1]), decodeURIComponent(s[2]), req);
   throw new HttpError(404, "not found");
 }
 

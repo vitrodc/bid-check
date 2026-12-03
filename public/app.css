@@ -135,3 +135,45 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
   .cards { grid-template-columns: 1fr; }
 }
 .block { display: block; }
+
+/* Bid check */
+.row { display: flex; align-items: center; flex-wrap: wrap; }
+.row.gap { gap: 8px 12px; }
+.row.between { justify-content: space-between; gap: 16px; align-items: flex-start; }
+.mt { margin-top: 16px; }
+.card h3, dialog h3 { margin: 0; font: 600 15px/22px var(--font-display); }
+.step { margin-top: 32px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-muted); }
+.field input, .field select, .field textarea { color: var(--ink); }
+.grow { flex: 1 1 240px; }
+.grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.grid4 .wide { grid-column: span 2; }
+.check { display: flex; gap: 12px; align-items: flex-start; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.check ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 19px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.decision { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin: 12px 0; }
+.ghost-file { display: inline-block; font: 600 14px/20px var(--font-sans); color: var(--cobalt); border: 1px solid var(--cobalt-40); border-radius: var(--radius-sm); padding: 8px 14px; cursor: pointer; background: var(--white); }
+.ghost-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.ghost-file:focus-within { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+button.danger { color: var(--red); border-color: var(--red); }
+table.data td.req { min-width: 320px; max-width: 520px; font-family: var(--font-sans); }
+table.data.reqs td.file, table.data.bul td.file, table.data.facts td.file { font-family: var(--font-sans); }
+table.data.bul td.file { max-width: 420px; }
+table.data .note { margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--cobalt-40); background: var(--cobalt-10); font-size: 13px; }
+table.data .small { font-size: 12px; line-height: 17px; }
+select.status { font: 600 12px/18px var(--font-sans); padding: 4px 6px; }
+select.status.s-ok { color: var(--green); background: var(--green-10); }
+select.status.s-warn { color: var(--amber); background: var(--amber-10); }
+select.status.s-bad { color: var(--red); background: var(--red-10); }
+tr.flash td { outline: 2px solid var(--cobalt); outline-offset: -2px; }
+fieldset.statuses { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 12px 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; }
+fieldset.statuses legend { font-size: 13px; color: var(--ink-muted); padding: 0 4px; }
+dialog label.field { margin-bottom: 8px; }
+.evlist { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; }
+.evlist li { padding: 4px 0; border-top: 1px solid var(--border); word-break: break-word; }
+.evlist li:first-child { border-top: 0; }
+dialog { max-width: 760px; }
+@media (max-width: 720px) {
+  .grid4 { grid-template-columns: 1fr; }
+  .grid4 .wide { grid-column: auto; }
+}

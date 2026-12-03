@@ -1,7 +1,9 @@
-/* VITRO Bid Check: browser app. Library search, certificate register and folder sync.
+/* VITRO Bid Check: browser app. Bid checks (bids.js), library search, certificate
+   register and folder sync.
    All data comes from this app's /api; identity comes from Cloudflare Access. */
 import { extract, TEXT_EXT, MAX_FILE } from "/lib/extract.js";
 import { detectCertificate, classify } from "/lib/certs.js";
+import { initBids, showBids } from "/bids.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -33,6 +35,7 @@ function showTab(id) {
     document.getElementById(b.getAttribute("aria-controls")).hidden = !on;
   }
   try { localStorage.setItem("bidcheck.tab", id); } catch {}
+  if (id === "bids") showBids();
   if (id === "certs") loadCerts();
   if (id === "sources") loadSources();
 }
@@ -369,10 +372,12 @@ async function start() {
     if (t.dataset.edit) openCert(Number(t.dataset.edit));
   });
 
+  initBids({ api, me, sources: () => sources });
   await loadSources();
-  let tab = "library";
+  let tab = "bids";
   try { tab = localStorage.getItem("bidcheck.tab") || tab; } catch {}
-  showTab(["library", "certs", "sources"].includes(tab) ? tab : "library");
+  if (location.hash.startsWith("#bid")) tab = "bids";
+  showTab(["bids", "library", "certs", "sources"].includes(tab) ? tab : "bids");
   runSearch();
 }
 start();
